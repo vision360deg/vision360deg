@@ -7,7 +7,7 @@ totals only: no private repository name ends up in an SVG or in assets/stats.jso
 the snapshot of those totals that the next run compares against.
 
     gh auth login                    # needs the `repo` and `read:org` scopes
-    python3 scripts/build_assets.py  # rewrites assets/<card>-{dark,light}.svg and assets/stats.json
+    python3 scripts/build_assets.py  # rewrites the cards, assets/tags/ and assets/stats.json
 
 .github/workflows/cards.yml runs it on the 1st of each month with the PROFILE_TOKEN secret
 as GH_TOKEN, and passes --message to get a commit message that names what changed.
@@ -120,6 +120,29 @@ STACK = [
         si("Jasmine", "jasmine", "8A4182"), dev("Karma", "karma", "56C5A8"),
     ]),
 ]
+
+# Tag chips under each project in the README, drawn with the stack card's icons.
+PROJECT_TAGS = {
+    "legal-rag": ["Python", "FastAPI", "Streamlit", "Qdrant", "LangChain", "OpenAI", "Docker", "Caddy"],
+    "agent-containers": ["Bash", "Docker Compose", "Node.js", "Chromium"],
+    "sketchybar": ["Lua", "C", "Swift", "AppKit", "yabai"],
+    "autozones": ["n8n", "OpenAI", "LangChain", "Notion", "Telegram"],
+    "qdrant-search": ["Python", "Qdrant", "LangChain", "FastEmbed", "OpenAI"],
+    "mialingua": ["Flutter", "Dart", "Supabase", "OpenAI"],
+    "ios": ["Swift", "SwiftUI", "UIKit", "Objective-C", "CocoaPods"],
+    "thesis": ["C++", "Objective-C++", "OpenCV"],
+}
+
+# Label -> (icon url, brand color): every stack tile, plus the tags that are not tiles.
+ICONS = {label: (url, color) for _, items in STACK for label, url, color in items} | {
+    label: (url, color) for label, url, color in (
+        si("Docker Compose", "docker", "2496ED"), si("Chromium", "googlechrome", "4285F4"),
+        si("AppKit", "apple", "000000"), si("UIKit", "apple", "000000"), si("SwiftUI", "swift", "147EFB"),
+        si("yabai", "yabai", "00364B"), si("FastEmbed", "qdrant", "DC244C"), si("Notion", "notion", "000000"),
+        si("Telegram", "telegram", "26A5E4"), dev("Objective-C", "objectivec", "438EFF"),
+        dev("Objective-C++", "objectivec", "438EFF"),
+    )
+}
 
 W = 880
 FONT = "ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace"
@@ -587,6 +610,49 @@ def stack(t: dict, icons: dict[str, tuple[str, str, str]]) -> str:
     return window(t, height, "fred@vision360deg: ~/stack — ls", label, "".join(body))
 
 
+def tag_strip(t: dict, labels: list[str], icons: dict[str, tuple[str, str, str]], max_width: int = 390) -> str:
+    """Icon-and-label chips for one project, in balanced rows that fit a README table cell."""
+    chip_h, gap, size = 22, 6, 12
+    widths = [31 + len(label) * size * CHAR for label in labels]  # 5 pad + 14 icon + 5 gap + text + 7 pad
+
+    def rows(limit: float) -> list[list[int]]:
+        lines, x = [[]], 0.0
+        for i, w in enumerate(widths):
+            if lines[-1] and x + w > limit:
+                lines.append([])
+                x = 0.0
+            lines[-1].append(i)
+            x += w + gap
+        return lines
+
+    # Narrow the limit while the row count holds, so the last row never ends up with one stray chip.
+    limit, count = max_width, len(rows(max_width))
+    while limit > max(widths) and len(rows(limit - 1)) == count:
+        limit -= 1
+
+    chips, width = [], 0.0
+    lines = rows(limit)
+    for r, line in enumerate(lines):
+        x, y = 0.0, r * (chip_h + gap)
+        for i in line:
+            url, color = ICONS[labels[i]]
+            view_box, rule, shapes = icons[url]
+            chips.append(
+                f'<rect x="{num(x + .5)}" y="{num(y + .5)}" width="{num(widths[i] - 1)}" height="{chip_h - 1}" rx="6" '
+                f'fill="{t["tile"]}" stroke="{t["border"]}"/>'
+                f'<svg x="{num(x + 5)}" y="{num(y + 4)}" width="14" height="14" viewBox="{view_box}">'
+                f'<g fill="{legible(color, t["tile"], t["fg"], t["min_contrast"])}" fill-rule="{rule}">{shapes}</g></svg>'
+                f'<text x="{num(x + 24)}" y="{num(y + 15)}" font-size="{size}" fill="{t["fg"]}">{esc(labels[i])}</text>'
+            )
+            width, x = max(width, x + widths[i]), x + widths[i] + gap
+    height = len(lines) * (chip_h + gap) - gap
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{num(width)}" height="{height}" '
+        f'viewBox="0 0 {num(width)} {height}" role="img"><title>{esc(" · ".join(labels))}</title>'
+        f'<style>text{{font-family:{FONT}}}</style>{"".join(chips)}</svg>\n'
+    )
+
+
 def stats_of(d: dict) -> dict:
     """Totals worth comparing between runs: what the cards show, without the drawing."""
     return {
@@ -642,21 +708,23 @@ def main() -> None:
     args = parser.parse_args()
 
     data = collect()
-    urls = sorted({url for _, items in STACK for _, url, _ in items})
+    urls = sorted({url for url, _ in ICONS.values()})
     with ThreadPoolExecutor(8) as pool:
         icons = dict(zip(urls, pool.map(lambda u: glyph(fetch(u)), urls)))
-    ASSETS.mkdir(exist_ok=True)
+    (ASSETS / "tags").mkdir(parents=True, exist_ok=True)
     for theme, t in THEMES.items():
         cards = {"hero": hero(t), "neofetch": neofetch(t, data), "journey": journey(t, data), "stack": stack(t, icons)}
         for name, svg in cards.items():
             (ASSETS / f"{name}-{theme}.svg").write_text(svg, encoding="utf-8")
+        for project, labels in PROJECT_TAGS.items():
+            (ASSETS / "tags" / f"{project}-{theme}.svg").write_text(tag_strip(t, labels, icons), encoding="utf-8")
 
     stats = stats_of(data)
     previous = json.loads(STATS.read_text(encoding="utf-8")) if STATS.exists() else None
     STATS.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
     if args.message:
         args.message.write_text(change_message(previous, stats), encoding="utf-8")
-    print(f"wrote {len(THEMES) * 4} cards and {STATS.name} to {ASSETS}")
+    print(f"wrote {len(THEMES) * 4} cards, {len(THEMES) * len(PROJECT_TAGS)} tag strips and {STATS.name} to {ASSETS}")
 
 
 if __name__ == "__main__":

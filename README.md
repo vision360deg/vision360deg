@@ -36,7 +36,11 @@ My main project, built with a small team. Lawyers ask questions and get answers 
 
 Around it: an append-only, versioned mirror of a public case-law archive (millions of records), a Safari Web Extension that connects an external legal database, and the marketing site.
 
-`Python` `FastAPI` `Streamlit` `Qdrant` `LangChain` `OpenAI` `Docker` `Caddy`
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tags/legal-rag-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/tags/legal-rag-light.svg">
+  <img alt="Python · FastAPI · Streamlit · Qdrant · LangChain · OpenAI · Docker · Caddy" src="assets/tags/legal-rag-dark.svg">
+</picture>
 
 </td>
 <td width="50%" valign="top">
@@ -45,7 +49,11 @@ Around it: an append-only, versioned mirror of a public case-law archive (millio
 
 Run the [Pi](https://pi.dev/) and [Claude Code](https://code.claude.com/) coding agents in Docker while the terminal stays on the host. Each workspace gets its own container, network and persistent agent state, so several sessions run side by side. Chromium and agent-browser are preinstalled, with optional CDP access to a browser you already have open.
 
-`Bash` `Docker Compose` `Node.js` `Chromium`
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tags/agent-containers-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/tags/agent-containers-light.svg">
+  <img alt="Bash · Docker Compose · Node.js · Chromium" src="assets/tags/agent-containers-dark.svg">
+</picture>
 
 </td>
 </tr>
@@ -56,7 +64,11 @@ Run the [Pi](https://pi.dev/) and [Claude Code](https://code.claude.com/) coding
 
 My macOS menu bar. SketchyBar is configured in Lua, native C helpers feed it system events, and a Swift/AppKit overlay renders the spaces row with trackpad momentum scrolling. It runs alongside yabai.
 
-`Lua` `C` `Swift` `AppKit` `yabai`
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tags/sketchybar-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/tags/sketchybar-light.svg">
+  <img alt="Lua · C · Swift · AppKit · yabai" src="assets/tags/sketchybar-dark.svg">
+</picture>
 
 </td>
 <td width="50%" valign="top">
@@ -65,7 +77,11 @@ My macOS menu bar. SketchyBar is configured in Lua, native C helpers feed it sys
 
 Versioned backups of the n8n workflows on my local n8n container: AI Instagram auto-posters, a Telegram + Notion productivity assistant, a Notion knowledge-base agent, a founder-onboarding orchestrator with five sub-workflows, and the workflow that backs all of them up to GitHub.
 
-`n8n` `OpenAI` `LangChain` `Notion` `Telegram`
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tags/autozones-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/tags/autozones-light.svg">
+  <img alt="n8n · OpenAI · LangChain · Notion · Telegram" src="assets/tags/autozones-dark.svg">
+</picture>
 
 </td>
 </tr>
@@ -76,7 +92,11 @@ Versioned backups of the n8n workflows on my local n8n container: AI Instagram a
 
 A menu-driven CLI for testing retrieval on Qdrant. It chunks PDFs with Unstructured, upserts them, then searches by keyword with BM25 sparse vectors or by page and chunk metadata.
 
-`Python` `Qdrant` `LangChain` `FastEmbed` `OpenAI`
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tags/qdrant-search-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/tags/qdrant-search-light.svg">
+  <img alt="Python · Qdrant · LangChain · FastEmbed · OpenAI" src="assets/tags/qdrant-search-dark.svg">
+</picture>
 
 </td>
 <td width="50%" valign="top">
@@ -85,7 +105,11 @@ A menu-driven CLI for testing retrieval on Qdrant. It chunks PDFs with Unstructu
 
 A language tutor in Flutter. GPT-4 plans lessons and exercises around your level and goals, Whisper transcribes what you say, OpenAI TTS talks back, and Supabase keeps accounts and progress.
 
-`Flutter` `Dart` `Supabase` `OpenAI`
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tags/mialingua-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/tags/mialingua-light.svg">
+  <img alt="Flutter · Dart · Supabase · OpenAI" src="assets/tags/mialingua-dark.svg">
+</picture>
 
 </td>
 </tr>
@@ -96,7 +120,11 @@ A language tutor in Flutter. GPT-4 plans lessons and exercises around your level
 
 [Imagine](https://github.com/vision360deg/Imagine) downloads, caches and displays images, alone or inside UIKit table and collection views. [SimpleNetwork](https://github.com/vision360deg/SimpleNetwork) is a small networking layer for REST APIs. In private repos: DullDailyDeets, a SwiftUI journaling app, and BitlyClicksParser, a Swift command-line tool for macOS.
 
-`Swift` `SwiftUI` `UIKit` `Objective-C` `CocoaPods`
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tags/ios-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/tags/ios-light.svg">
+  <img alt="Swift · SwiftUI · UIKit · Objective-C · CocoaPods" src="assets/tags/ios-dark.svg">
+</picture>
 
 </td>
 <td width="50%" valign="top">
@@ -105,7 +133,11 @@ A language tutor in Flutter. GPT-4 plans lessons and exercises around your level
 
 A home-made classifier cascade on Haar-like features, trained up to stage 11 and embedded in an Objective-C app. The thesis and the slides are in the repo, in Italian.
 
-`C++` `Objective-C++` `Computer vision`
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tags/thesis-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/tags/thesis-light.svg">
+  <img alt="C++ · Objective-C++ · OpenCV" src="assets/tags/thesis-dark.svg">
+</picture>
 
 </td>
 </tr>

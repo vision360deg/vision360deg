@@ -12,7 +12,7 @@
     "2023": 265,
     "2024": 317,
     "2025": 101,
-    "2026": 662
+    "2026": 663
   },
   "repos": {
     "total": 53,
@@ -20,16 +20,16 @@
     "private": 33
   },
   "orgs": 4,
-  "commits": 945,
+  "commits": 946,
   "languages": {
     "Swift": 31,
-    "Python": 31,
+    "Python": 30,
     "TypeScript": 10,
     "Shell": 6,
     "Dart": 6,
     "HTML": 4,
     "C++": 3,
-    "JavaScript": 2,
+    "JavaScript": 3,
     "CSS": 2,
     "Lua": 2,
     "Dockerfile": 1,
