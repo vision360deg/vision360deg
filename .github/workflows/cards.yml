@@ -1,0 +1,48 @@
+name: cards
+
+on:
+  schedule:
+    - cron: "23 4 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cards
+
+jobs:
+  redraw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      # PROFILE_TOKEN is a classic token with the `repo` and `read:org` scopes, so the
+      # script can count private repositories and organization work. Its output stays
+      # hidden: a failing gh call would print private repository names, and the logs
+      # of a public repository are public.
+      - name: Redraw cards
+        env:
+          GH_TOKEN: ${{ secrets.PROFILE_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Add a PROFILE_TOKEN secret: a classic token with the repo and read:org scopes."
+            exit 1
+          fi
+          python3 scripts/build_assets.py --message "$RUNNER_TEMP/cards-message.txt" > /dev/null 2>&1 || {
+            echo "::error::build_assets.py failed. Its output is hidden to keep private repository names out of public logs; run it locally to see why."
+            exit 1
+          }
+
+      - name: Commit changed cards
+        run: |
+          git add assets
+          if git diff --cached --quiet; then
+            echo "Cards unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -F "$RUNNER_TEMP/cards-message.txt"
+          git push

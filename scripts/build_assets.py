@@ -3,14 +3,19 @@
 
 The numbers come from the GitHub API through the `gh` CLI, so the cards count
 private repositories and the organizations you administer while publishing
-totals only: no private repository name ends up in an SVG.
+totals only: no private repository name ends up in an SVG or in assets/stats.json,
+the snapshot of those totals that the next run compares against.
 
     gh auth login                    # needs the `repo` and `read:org` scopes
-    python3 scripts/build_assets.py  # rewrites assets/<card>-{dark,light}.svg
+    python3 scripts/build_assets.py  # rewrites assets/<card>-{dark,light}.svg and assets/stats.json
+
+.github/workflows/cards.yml runs it on the 1st of each month with the PROFILE_TOKEN secret
+as GH_TOKEN, and passes --message to get a commit message that names what changed.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import re
@@ -23,6 +28,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
+STATS = ASSETS / "stats.json"
 EXCLUDE = {"vision360deg/resume"}  # outdated and archived
 
 NAME = "Fred Pal"
@@ -177,6 +183,19 @@ def graphql(query: str, **variables: str) -> dict:
     return json.loads(gh(*args))["data"]
 
 
+def uptime(created: datetime, now: datetime) -> str:
+    """Whole years and months on GitHub: "11 years, 1 month", or "11 years, exactly" in the
+    month after an anniversary.
+
+    The cards are redrawn monthly, so months is the finest unit that never shows a stale count.
+    """
+    months = (now.year - created.year) * 12 + now.month - created.month
+    months -= (now.day, now.time()) < (created.day, created.time())
+    years, months = divmod(months, 12)
+    text = f"{years} year{'s' * (years != 1)}, "
+    return text + (f"{months} month{'s' * (months != 1)}" if months else "exactly")
+
+
 def collect() -> dict:
     user = json.loads(gh("api", "user"))
     login = user["login"]
@@ -229,7 +248,7 @@ def collect() -> dict:
         "login": login,
         "location": user["location"] or "",
         "created": created,
-        "now": now,
+        "uptime": uptime(created, now),
         "years": years,
         "repos": len(repos),
         "private": sum(r["isPrivate"] for r in repos),
@@ -449,17 +468,14 @@ def eye(t: dict, x0: float, y0: float, cols: int = 19, rows: int = 13, pitch: fl
 def neofetch(t: dict, d: dict) -> str:
     years = d["years"]
     peak = max(years, key=years.get)
-    since = d["created"]
-    up_years = d["now"].year - since.year - ((d["now"].month, d["now"].day) < (since.month, since.day))
-    anniversary = since.replace(year=since.year + up_years)
     public = d["repos"] - d["private"]
     rows = [
-        ("Uptime", f"{up_years} years, {(d['now'] - anniversary).days} days"),
+        ("Uptime", d["uptime"]),
         ("Location", d["location"]),
         ("Repos", f"{d['repos']} original · {public} public · {d['private']} private"),
         ("Orgs", str(d["orgs"])),
         ("Commits", f"{d['commits']:,} authored"),
-        ("Contribs", f"{sum(years.values()):,} since {since.year}"),
+        ("Contribs", f"{sum(years.values()):,} since {d['created'].year}"),
         ("Busiest", f"{peak}, {years[peak]:,} contributions"),
         ("Focus", FOCUS),
     ]
@@ -500,7 +516,7 @@ def neofetch(t: dict, d: dict) -> str:
     for i, color in enumerate(t["ansi"]):
         body.append(f'<rect x="{36 + i * 31}" y="{blocks_y}" width="27" height="14" rx="2" fill="{color}"/>')
     height = max(ly, blocks_y + 14) + 30
-    label = f"neofetch: {d['repos']} repositories, {sum(years.values()):,} contributions since {since.year}"
+    label = f"neofetch: {d['repos']} repositories, {sum(years.values()):,} contributions since {d['created'].year}"
     return window(t, height, "fred@vision360deg: ~ — neofetch", label, "".join(body))
 
 
@@ -571,7 +587,60 @@ def stack(t: dict, icons: dict[str, tuple[str, str, str]]) -> str:
     return window(t, height, "fred@vision360deg: ~/stack — ls", label, "".join(body))
 
 
+def stats_of(d: dict) -> dict:
+    """Totals worth comparing between runs: what the cards show, without the drawing."""
+    return {
+        "uptime": d["uptime"],
+        "contributions": {str(year): total for year, total in sorted(d["years"].items())},
+        "repos": {"total": d["repos"], "public": d["repos"] - d["private"], "private": d["private"]},
+        "orgs": d["orgs"],
+        "commits": d["commits"],
+        "languages": {lang: round(share * 100) for lang, share, _ in d["languages"] if round(share * 100)},
+    }
+
+
+def change_message(old: dict | None, new: dict) -> str:
+    """Commit message naming what moved since the previous snapshot."""
+    if old is None:
+        return "Update profile cards\n"
+    repos = "{total} ({public} public, {private} private)"
+    body = [
+        f"- Contributions in {year}: {old['contributions'].get(year, 0):,} → {total:,}"
+        for year, total in new["contributions"].items()
+        if total != old["contributions"].get(year, 0)
+    ]
+    if new["repos"] != old["repos"]:
+        body.append(f"- Repos: {repos.format(**old['repos'])} → {repos.format(**new['repos'])}")
+    if new["orgs"] != old["orgs"]:
+        body.append(f"- Organizations: {old['orgs']} → {new['orgs']}")
+    if new["commits"] != old["commits"]:
+        body.append(f"- Commits authored: {old['commits']:,} → {new['commits']:,}")
+    shifts = [
+        f"{lang} {old['languages'].get(lang, 0)}% → {new['languages'].get(lang, 0)}%"
+        for lang in dict.fromkeys([*new["languages"], *old["languages"]])
+        if new["languages"].get(lang, 0) != old["languages"].get(lang, 0)
+    ]
+    if shifts:
+        body.append("- Languages: " + ", ".join(shifts))
+    body.append(f"- Uptime: {new['uptime']}")
+
+    deltas = (
+        (sum(new["contributions"].values()) - sum(old["contributions"].values()), "contribution"),
+        (new["repos"]["total"] - old["repos"]["total"], "repo"),
+        (new["commits"] - old["commits"], "commit"),
+        (new["orgs"] - old["orgs"], "org"),
+    )
+    headline = ", ".join(f"{n:+,} {word}{'' if abs(n) == 1 else 's'}" for n, word in deltas if n)
+    subject = headline or ("language mix" if shifts else "uptime")
+    return f"Update profile cards: {subject}\n\n" + "\n".join(body) + "\n"
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--message", type=Path, metavar="FILE",
+                        help="also write a commit message naming what changed since the last run")
+    args = parser.parse_args()
+
     data = collect()
     urls = sorted({url for _, items in STACK for _, url, _ in items})
     with ThreadPoolExecutor(8) as pool:
@@ -581,7 +650,13 @@ def main() -> None:
         cards = {"hero": hero(t), "neofetch": neofetch(t, data), "journey": journey(t, data), "stack": stack(t, icons)}
         for name, svg in cards.items():
             (ASSETS / f"{name}-{theme}.svg").write_text(svg, encoding="utf-8")
-    print(f"wrote {len(THEMES) * 4} cards to {ASSETS}")
+
+    stats = stats_of(data)
+    previous = json.loads(STATS.read_text(encoding="utf-8")) if STATS.exists() else None
+    STATS.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
+    if args.message:
+        args.message.write_text(change_message(previous, stats), encoding="utf-8")
+    print(f"wrote {len(THEMES) * 4} cards and {STATS.name} to {ASSETS}")
 
 
 if __name__ == "__main__":

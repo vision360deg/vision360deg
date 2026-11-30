@@ -1,0 +1,38 @@
+{
+  "uptime": "11 years, exactly",
+  "contributions": {
+    "2015": 33,
+    "2016": 67,
+    "2017": 256,
+    "2018": 1334,
+    "2019": 6,
+    "2020": 399,
+    "2021": 424,
+    "2022": 351,
+    "2023": 265,
+    "2024": 317,
+    "2025": 101,
+    "2026": 659
+  },
+  "repos": {
+    "total": 52,
+    "public": 19,
+    "private": 33
+  },
+  "orgs": 4,
+  "commits": 943,
+  "languages": {
+    "Swift": 32,
+    "Python": 29,
+    "TypeScript": 10,
+    "Shell": 7,
+    "Dart": 6,
+    "HTML": 4,
+    "C++": 3,
+    "JavaScript": 3,
+    "CSS": 3,
+    "Lua": 2,
+    "Dockerfile": 1,
+    "C": 1
+  }
+}
