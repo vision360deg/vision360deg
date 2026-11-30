@@ -1,0 +1,588 @@
+#!/usr/bin/env python3
+"""Build the SVG cards embedded in the profile README.
+
+The numbers come from the GitHub API through the `gh` CLI, so the cards count
+private repositories and the organizations you administer while publishing
+totals only: no private repository name ends up in an SVG.
+
+    gh auth login                    # needs the `repo` and `read:org` scopes
+    python3 scripts/build_assets.py  # rewrites assets/<card>-{dark,light}.svg
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import subprocess
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from itertools import count
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+ASSETS = Path(__file__).resolve().parent.parent / "assets"
+EXCLUDE = {"vision360deg/resume"}  # outdated and archived
+
+NAME = "Fred Pal"
+HEADLINE = "I build stuff"
+MOTTO = ("“Seeing the problem is already half the solution.", "Then you can code the other half out.”")
+FOCUS = "RAG · agents · automation · iOS"
+
+# Year -> (git ref, message). Only public projects, or private ones cleared for naming.
+MILESTONES = {
+    2015: ("tag: init", "joined GitHub · Objective-C prework"),
+    2016: ("tag: thesis", "Haar-cascade classifier in an Obj-C app"),
+    2017: (None, "work moves to private repos"),
+    2018: (None, "busiest year, mostly private repos"),
+    2019: (None, "quiet year"),
+    2020: (None, "Imagine + SimpleNetwork, Swift frameworks"),
+    2021: (None, "DullDailyDeets, a SwiftUI journal"),
+    2022: (None, "BitlyClicksParser, a Swift CLI for macOS"),
+    2023: (None, "private work"),
+    2024: ("tag: ai", "pivot to AI: LLM scraper, Flutter tutor"),
+    2025: (None, "Qdrant sparse search · n8n automations"),
+    2026: (None, "legal-AI RAG platform · agent containers"),
+}
+AI_ERA = 2024
+
+# Radar blips on the hero: (label, bearing in degrees clockwise from north, radius 0..1).
+DOMAINS = [
+    ("rag", 25, 0.70), ("agents", 75, 0.45), ("devops", 125, 0.78), ("ios", 180, 0.55),
+    ("vision", 230, 0.80), ("legal-ai", 285, 0.60), ("automation", 330, 0.82),
+]
+
+SI = "https://cdn.jsdelivr.net/npm/simple-icons@16.39.0/icons/{}.svg"
+DEVICON = "https://cdn.jsdelivr.net/npm/devicon@2.18.0/icons/{0}/{0}-plain.svg"
+LOBE = "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.107.0/icons/{}.svg"
+
+
+def si(label: str, slug: str, color: str) -> tuple[str, str, str]:
+    return label, SI.format(slug), color
+
+
+def dev(label: str, name: str, color: str) -> tuple[str, str, str]:
+    return label, DEVICON.format(name), color
+
+
+def lobe(label: str, slug: str, color: str) -> tuple[str, str, str]:
+    return label, LOBE.format(slug), color
+
+
+STACK = [
+    ("ai/", [
+        lobe("OpenAI", "openai", "000000"), si("Claude", "claude", "D97757"),
+        si("LangChain", "langchain", "7FC8FF"), si("LangGraph", "langgraph", "7FC8FF"),
+        si("Qdrant", "qdrant", "DC244C"), si("HuggingFace", "huggingface", "FFD21E"),
+        si("Streamlit", "streamlit", "FF4B4B"), si("n8n", "n8n", "FF91AC"),
+        si("ElevenLabs", "elevenlabs", "000000"),
+    ]),
+    ("lang/", [
+        si("Python", "python", "3776AB"), si("Swift", "swift", "F05138"),
+        si("TypeScript", "typescript", "3178C6"), si("JavaScript", "javascript", "F7DF1E"),
+        si("Dart", "dart", "0175C2"), si("Lua", "lua", "000080"), si("C++", "cplusplus", "00599C"),
+        si("C", "c", "A8B9CC"), dev("Obj-C", "objectivec", "438EFF"), si("Bash", "gnubash", "4EAA25"),
+    ]),
+    ("mobile/", [
+        si("iOS", "apple", "000000"), si("Xcode", "xcode", "147EFB"), si("Flutter", "flutter", "02569B"),
+        si("Firebase", "firebase", "DD2C00"), dev("Realm", "realm", "39477F"),
+        si("CocoaPods", "cocoapods", "EE3322"), si("fastlane", "fastlane", "00F200"),
+    ]),
+    ("backend/", [
+        si("FastAPI", "fastapi", "009688"), si("Node.js", "nodedotjs", "5FA04E"),
+        si("Express", "express", "000000"), si("PostgreSQL", "postgresql", "4169E1"),
+        si("SQLite", "sqlite", "003B57"), si("MongoDB", "mongodb", "47A248"),
+        si("MySQL", "mysql", "4479A1"), si("Supabase", "supabase", "3FCF8E"),
+        si("pandas", "pandas", "150458"), si("Hive", "apachehive", "FDEE21"),
+    ]),
+    ("web/", [
+        si("React", "react", "61DAFB"), si("Angular", "angular", "DD0031"), si("Vite", "vite", "9135FF"),
+        si("Tailwind", "tailwindcss", "06B6D4"), si("HTML5", "html5", "E34F26"), si("CSS", "css", "663399"),
+        si("Sass", "sass", "CC6699"), si("Netlify", "netlify", "00C7B7"),
+    ]),
+    ("infra/", [
+        si("Docker", "docker", "2496ED"), si("GH Actions", "githubactions", "2088FF"),
+        si("Caddy", "caddy", "1F88C0"), si("NGINX", "nginx", "009639"), si("Git", "git", "F03C2E"),
+        dev("AWS", "amazonwebservices", "FF9900"), dev("Azure", "azure", "0089D6"),
+        si("Linux", "linux", "FCC624"), si("Homebrew", "homebrew", "FBB040"),
+    ]),
+    ("ml+qa/", [
+        si("OpenCV", "opencv", "5C3EE8"), si("PyTorch", "pytorch", "EE4C2C"),
+        si("TensorFlow", "tensorflow", "FF6F00"), si("pytest", "pytest", "0A9EDC"),
+        dev("Playwright", "playwright", "2EAD33"), si("Selenium", "selenium", "43B02A"),
+        si("Jasmine", "jasmine", "8A4182"), dev("Karma", "karma", "56C5A8"),
+    ]),
+]
+
+W = 880
+FONT = "ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace"
+CHAR = 0.6  # monospace advance width in em
+DOTS = ("#ff5f56", "#ffbd2e", "#27c93f")
+
+THEMES = {
+    "dark": {
+        "bg": "#0d1117", "bar": "#161b22", "border": "#30363d", "tile": "#161b22",
+        "fg": "#e6edf3", "muted": "#8b949e", "faint": "#6e7681",
+        "prompt": "#3fb950", "accent": "#58a6ff", "tag": "#d29922", "swift": "#f0883e",
+        "cells": ("#161b22", "#0e4429", "#006d32", "#26a641", "#39d353"),
+        "pupil": "#010409", "shine": "#e6edf3", "min_contrast": 3.0,
+        # eye cells: (outline, white of the eye, iris rim, iris)
+        "eye": ("#006d32", "#26a641", "#0e4429", "#006d32"),
+        "ansi": ("#ff7b72", "#d29922", "#3fb950", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4", "#6e7681"),
+    },
+    "light": {
+        "bg": "#ffffff", "bar": "#f6f8fa", "border": "#d0d7de", "tile": "#f6f8fa",
+        "fg": "#1f2328", "muted": "#59636e", "faint": "#818b98",
+        "prompt": "#1a7f37", "accent": "#0969da", "tag": "#9a6700", "swift": "#bc4c00",
+        "cells": ("#ebedf0", "#9be9a8", "#40c463", "#30a14e", "#216e39"),
+        "pupil": "#1f2328", "shine": "#ffffff", "min_contrast": 2.3,
+        "eye": ("#40c463", "#9be9a8", "#216e39", "#30a14e"),
+        "ansi": ("#cf222e", "#9a6700", "#1a7f37", "#0969da", "#8250df", "#1b7c83", "#6e7781", "#24292f"),
+    },
+}
+
+# --------------------------------------------------------------------------- data
+
+REPO_QUERY = """
+query($owner: String!, $name: String!, $author: ID!) {
+  repository(owner: $owner, name: $name) {
+    languages(first: 25, orderBy: {field: SIZE, direction: DESC}) {
+      totalSize
+      edges { size node { name color } }
+    }
+    defaultBranchRef { target { ... on Commit {
+      all: history { totalCount }
+      mine: history(author: {id: $author}) { totalCount }
+    } } }
+  }
+}"""
+
+YEAR_QUERY = """
+query($login: String!, $from: DateTime!, $to: DateTime!) {
+  user(login: $login) {
+    contributionsCollection(from: $from, to: $to) { contributionCalendar { totalContributions } }
+  }
+}"""
+
+
+def gh(*args: str) -> str:
+    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+
+
+def graphql(query: str, **variables: str) -> dict:
+    args = ["api", "graphql", "-f", f"query={query}"]
+    for key, value in variables.items():
+        args += ["-f", f"{key}={value}"]
+    return json.loads(gh(*args))["data"]
+
+
+def collect() -> dict:
+    user = json.loads(gh("api", "user"))
+    login = user["login"]
+    memberships = json.loads(gh("api", "user/memberships/orgs?per_page=100"))
+    orgs = [m["organization"]["login"] for m in memberships if m["role"] == "admin" and m["state"] == "active"]
+
+    repos = []
+    for owner in (login, *orgs):
+        listing = json.loads(gh("repo", "list", owner, "--source", "--limit", "1000", "--json", "nameWithOwner,isPrivate"))
+        repos += [r for r in listing if r["nameWithOwner"] not in EXCLUDE]
+
+    def repo_stats(full_name: str) -> dict:
+        owner, name = full_name.split("/")
+        return graphql(REPO_QUERY, owner=owner, name=name, author=user["node_id"])["repository"]
+
+    created = datetime.fromisoformat(user["created_at"].replace("Z", "+00:00"))
+    now = datetime.now(timezone.utc)
+
+    def year_total(year: int) -> tuple[int, int]:
+        span = {"from": f"{year}-01-01T00:00:00Z", "to": f"{year}-12-31T23:59:59Z"}
+        data = graphql(YEAR_QUERY, login=login, **span)
+        return year, data["user"]["contributionsCollection"]["contributionCalendar"]["totalContributions"]
+
+    with ThreadPoolExecutor(8) as pool:
+        stats = list(pool.map(repo_stats, [r["nameWithOwner"] for r in repos]))
+        years = dict(pool.map(year_total, range(created.year, now.year + 1)))
+
+    # Each repo weighs log10(bytes) times the share of its commits I authored, so
+    # vendored code and template history do not drown out what I actually wrote.
+    weights: dict[str, float] = {}
+    colors: dict[str, str] = {}
+    commits = 0
+    for repo in stats:
+        target = (repo["defaultBranchRef"] or {}).get("target") or {}
+        total = target.get("all", {}).get("totalCount", 0)
+        mine = target.get("mine", {}).get("totalCount", 0)
+        commits += mine
+        size = repo["languages"]["totalSize"]
+        if not size or not total:
+            continue
+        weight = math.log10(max(size, 10)) * mine / total
+        for edge in repo["languages"]["edges"]:
+            lang = edge["node"]["name"]
+            colors[lang] = edge["node"]["color"] or "#8b949e"
+            weights[lang] = weights.get(lang, 0.0) + weight * edge["size"] / size
+    weight_sum = sum(weights.values()) or 1.0
+    languages = sorted(((lang, w / weight_sum, colors[lang]) for lang, w in weights.items()), key=lambda x: -x[1])
+
+    return {
+        "login": login,
+        "location": user["location"] or "",
+        "created": created,
+        "now": now,
+        "years": years,
+        "repos": len(repos),
+        "private": sum(r["isPrivate"] for r in repos),
+        "orgs": len(orgs),
+        "commits": commits,
+        "languages": languages,
+    }
+
+
+def fetch(url: str) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": "build_assets.py"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return response.read().decode()
+
+
+SHAPE = re.compile(r"<(path|circle|ellipse|rect|polygon)\b([^>]*)>")
+GEOMETRY = re.compile(r'(?<=\s)(d|cx|cy|r|rx|ry|x|y|width|height|points|transform|fill-rule|clip-rule)="[^"]*"')
+
+
+def glyph(svg_text: str) -> tuple[str, str, str]:
+    """Reduce an icon SVG to (viewBox, root fill-rule, bare shapes) so it can be recolored."""
+    root = re.search(r"<svg\b[^>]*>", svg_text).group(0)
+    view_box = re.search(r'viewBox="([^"]+)"', root).group(1)
+    rule = re.search(r'fill-rule="([^"]+)"', root)
+    shapes = "".join(
+        f"<{tag} {' '.join(m.group(0) for m in GEOMETRY.finditer(attrs))}/>" for tag, attrs in SHAPE.findall(svg_text)
+    )
+    return view_box, rule.group(1) if rule else "nonzero", shapes
+
+
+# --------------------------------------------------------------------------- drawing helpers
+
+
+def esc(text: str) -> str:
+    return escape(text, {'"': "&quot;"})
+
+
+def num(value: float) -> str:
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
+def luminance(hex_color: str) -> float:
+    channels = [int(hex_color.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def contrast(a: str, b: str) -> float:
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def legible(color: str, background: str, ink: str, minimum: float) -> str:
+    """Blend a brand color toward the theme ink until it reads on the background.
+
+    Black and gray marks are meant to be inverted on dark backgrounds, so they take the ink as is.
+    """
+    src = [int(color[i:i + 2], 16) for i in (0, 2, 4)]
+    dst = [int(ink[i:i + 2], 16) for i in (1, 3, 5)]
+    if max(src) - min(src) < 24:
+        return ink
+    for step in range(11):
+        mix = "#" + "".join(f"{round(s + (d - s) * step / 10):02x}" for s, d in zip(src, dst))
+        if contrast(mix, background) >= minimum:
+            return mix
+    return ink
+
+
+def fade(start: float, duration: float = 0.4) -> str:
+    """Hold an element hidden until `start`, then fade it in. Static renderers show it."""
+    end = start + duration
+    return (f'<animate attributeName="opacity" values="0;0;1" keyTimes="0;{start / end:.4f};1" '
+            f'dur="{num(end)}s" fill="freeze"/>')
+
+
+def typed(uid: str, x: float, y: float, size: float, text_svg: str, chars: int, start: float, cps: float = 14) -> str:
+    """Reveal `text_svg` one character at a time through an animated clip."""
+    step = size * CHAR
+    full = chars * step + size
+    end = start + chars / cps
+    widths = [num(i * step) for i in range(chars)] + [num(full)]
+    key_times = ["0"] + [f"{(start + i / cps) / end:.4f}" for i in range(1, chars + 1)]
+    return (
+        f'<clipPath id="{uid}"><rect x="{num(x - 2)}" y="{num(y - size)}" width="{num(full)}" height="{num(size * 1.6)}">'
+        f'<animate attributeName="width" values="{";".join(widths)}" keyTimes="{";".join(key_times)}" '
+        f'calcMode="discrete" dur="{num(end)}s" fill="freeze"/></rect></clipPath>'
+        f'<g clip-path="url(#{uid})">{text_svg}</g>'
+    )
+
+
+def prompt(t: dict, x: float, y: float, command: str, size: float = 15, start: float | None = None, uid: str = "") -> str:
+    arrow = f'<text x="{x}" y="{y}" font-size="{size}" font-weight="700" fill="{t["prompt"]}">❯</text>'
+    cx = x + size * 1.3
+    text = f'<text x="{num(cx)}" y="{y}" font-size="{size}" fill="{t["fg"]}">{esc(command)}</text>'
+    if start is None:
+        return arrow + text
+    # The arrow appears just before its command starts typing, like a real shell prompt.
+    return f'<g>{fade(max(start - 0.2, 0.05), 0.05)}{arrow}</g>' + typed(uid, cx, y, size, text, len(command), start)
+
+
+def window(t: dict, height: int, title: str, label: str, body: str) -> str:
+    chrome = (
+        f'<rect width="{W}" height="{height}" rx="12" fill="{t["bg"]}"/>'
+        f'<path d="M0 36V12A12 12 0 0 1 12 0H{W - 12}A12 12 0 0 1 {W} 12V36Z" fill="{t["bar"]}"/>'
+        f'<path d="M0 36.5H{W}" stroke="{t["border"]}"/>'
+        + "".join(f'<circle cx="{22 + 20 * i}" cy="18" r="6" fill="{c}"/>' for i, c in enumerate(DOTS))
+        + f'<text x="{W / 2}" y="22.5" font-size="12" text-anchor="middle" fill="{t["muted"]}">{esc(title)}</text>'
+    )
+    border = f'<rect x=".5" y=".5" width="{W - 1}" height="{height - 1}" rx="11.5" fill="none" stroke="{t["border"]}"/>'
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{height}" viewBox="0 0 {W} {height}" role="img">'
+        f'<title>{esc(label)}</title><style>text{{font-family:{FONT}}}</style>{chrome}{body}{border}</svg>\n'
+    )
+
+
+def polar(cx: float, cy: float, radius: float, bearing: float) -> tuple[float, float]:
+    angle = math.radians(bearing)
+    return cx + radius * math.sin(angle), cy - radius * math.cos(angle)
+
+
+# --------------------------------------------------------------------------- cards
+
+
+def hero(t: dict) -> str:
+    ids = (f"h{i}" for i in count())
+    x = 36
+    body = [
+        prompt(t, x, 84, "whoami", start=0.3, uid=next(ids)),
+        f'<g>{fade(1.0)}<text x="{x}" y="138" font-size="46" font-weight="700" fill="{t["fg"]}">{esc(NAME)}</text></g>',
+        f'<g>{fade(1.25)}<text x="{x}" y="172" font-size="20" fill="{t["prompt"]}">{esc(HEADLINE)}</text></g>',
+        prompt(t, x, 222, "cat motto.txt", start=1.8, uid=next(ids)),
+        f'<g>{fade(2.95)}<text x="{x}" y="252" font-size="15" fill="{t["muted"]}">{esc(MOTTO[0])}</text></g>',
+        f'<g>{fade(3.15)}<text x="{x + 9}" y="274" font-size="15" fill="{t["muted"]}">{esc(MOTTO[1])}</text></g>',
+        f'<g>{fade(3.6)}<text x="{x}" y="318" font-size="15" font-weight="700" fill="{t["prompt"]}">❯</text>'
+        f'<rect x="{x + 20}" y="305" width="9" height="17" fill="{t["fg"]}">'
+        f'<animate attributeName="opacity" values="1;1;0;0" keyTimes="0;.5;.5;1" dur="1.1s" repeatCount="indefinite"/>'
+        f'</rect></g>',
+    ]
+
+    cx, cy, r, period = 716, 194, 112, 6
+    green = t["prompt"]
+    radar = [
+        f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="{green}" fill-opacity=".04" stroke="{green}" stroke-opacity=".55"/>',
+        *(f'<circle cx="{cx}" cy="{cy}" r="{num(r * f)}" fill="none" stroke="{green}" stroke-opacity=".25"/>' for f in (1 / 3, 2 / 3)),
+        f'<path d="M{cx - r} {cy}H{cx + r}M{cx} {cy - r}V{cy + r}" stroke="{green}" stroke-opacity=".18"/>',
+    ]
+    for bearing in range(0, 360, 10):
+        inner = r * (0.93 if bearing % 30 == 0 else 0.965)
+        (x1, y1), (x2, y2) = polar(cx, cy, inner, bearing), polar(cx, cy, r, bearing)
+        radar.append(f'<path d="M{num(x1)} {num(y1)}L{num(x2)} {num(y2)}" stroke="{green}" stroke-opacity=".5"/>')
+    for bearing, anchor, dx, dy in ((0, "middle", 0, -8), (90, "start", 7, 4), (180, "middle", 0, 17), (270, "end", -7, 4)):
+        lx, ly = polar(cx, cy, r, bearing)
+        radar.append(f'<text x="{num(lx + dx)}" y="{num(ly + dy)}" font-size="10" text-anchor="{anchor}" fill="{t["faint"]}">{bearing}°</text>')
+
+    tail_x, tail_y = polar(cx, cy, r, -50)
+    radar.append(
+        f'<defs><linearGradient id="sweep" gradientUnits="userSpaceOnUse" x1="{num(tail_x)}" y1="0" x2="{cx}" y2="0">'
+        f'<stop offset="0" stop-color="{green}" stop-opacity="0"/><stop offset="1" stop-color="{green}" stop-opacity=".45"/>'
+        f'</linearGradient></defs>'
+        f'<g><animateTransform attributeName="transform" type="rotate" from="0 {cx} {cy}" to="360 {cx} {cy}" '
+        f'dur="{period}s" repeatCount="indefinite"/>'
+        f'<path d="M{cx} {cy}L{num(tail_x)} {num(tail_y)}A{r} {r} 0 0 1 {cx} {cy - r}Z" fill="url(#sweep)"/>'
+        f'<path d="M{cx} {cy}V{cy - r}" stroke="{green}" stroke-width="1.5"/></g>'
+        f'<circle cx="{cx}" cy="{cy}" r="2.5" fill="{green}"/>'
+    )
+    for label, bearing, radius in DOMAINS:
+        bx, by = polar(cx, cy, r * radius, bearing)
+        begin = f'{num(bearing / 360 * period)}s'
+        flash = (f'<animate attributeName="opacity" values="1;.35" dur="{period}s" begin="{begin}" '
+                 f'repeatCount="indefinite"/>')
+        right = bx >= cx
+        radar.append(
+            f'<g>{flash}<circle cx="{num(bx)}" cy="{num(by)}" r="4" fill="{green}"/>'
+            f'<circle cx="{num(bx)}" cy="{num(by)}" r="8" fill="none" stroke="{green}" stroke-opacity=".4"/>'
+            f'<text x="{num(bx + (11 if right else -11))}" y="{num(by + 4)}" font-size="11" '
+            f'text-anchor="{"start" if right else "end"}" fill="{t["fg"]}">{label}</text></g>'
+        )
+    return window(t, 340, "fred@vision360deg: ~", f"{NAME}: {HEADLINE}", "".join(body + radar))
+
+
+def eye(t: dict, x0: float, y0: float, cols: int = 19, rows: int = 13, pitch: float = 13) -> str:
+    """Contribution-cell pixel eye that blinks and glances around."""
+    size, cx, cy = pitch - 2, (cols - 1) / 2, (rows - 1) / 2
+    cells = t["cells"]
+    background, sclera, iris = [], [], []
+    clip = []
+    for j in range(rows):
+        for i in range(cols):
+            x, y = x0 + i * pitch, y0 + j * pitch
+            rect = f'x="{num(x)}" y="{num(y)}" width="{size}" height="{size}" rx="2"'
+            background.append(f'<rect {rect} fill="{cells[0]}"/>')
+            dx, dy = i - cx, j - cy
+            half = 6.6 * (1 - (dx / 9.6) ** 2)
+            if abs(dy) <= half - 0.5:
+                sclera.append(f'<rect {rect} fill="{t["eye"][0] if abs(dy) > half - 1.5 else t["eye"][1]}"/>')
+                clip.append(f"<rect {rect}/>")
+            distance = math.hypot(dx, dy)
+            if distance <= 1.6:
+                iris.append(f'<rect {rect} fill="{t["pupil"]}"/>')
+            elif (dx, dy) == (-2, -2):
+                iris.append(f'<rect {rect} fill="{t["shine"]}"/>')
+            elif distance <= 3.6:
+                iris.append(f'<rect {rect} fill="{t["eye"][2] if distance > 2.9 else t["eye"][3]}"/>')
+    ex, ey = x0 + cx * pitch + size / 2, y0 + cy * pitch + size / 2
+    glance = (f'<animateTransform attributeName="transform" type="translate" calcMode="discrete" '
+              f'values="0 0;{pitch} 0;{pitch} 0;0 0;{-pitch} 0;0 0" keyTimes="0;.3;.45;.55;.75;.9" '
+              f'dur="9s" repeatCount="indefinite"/>')
+    blink = (f'<animateTransform attributeName="transform" type="scale" values="1 1;1 1;1 .08;1 1" '
+             f'keyTimes="0;.9;.95;1" dur="5s" repeatCount="indefinite"/>')
+    return (
+        f'<clipPath id="lens">{"".join(clip)}</clipPath>{"".join(background)}'
+        f'<g transform="translate({num(ex)} {num(ey)})"><g>{blink}<g transform="translate({num(-ex)} {num(-ey)})">'
+        f'{"".join(sclera)}<g clip-path="url(#lens)"><g>{glance}{"".join(iris)}</g></g></g></g></g>'
+    )
+
+
+def neofetch(t: dict, d: dict) -> str:
+    years = d["years"]
+    peak = max(years, key=years.get)
+    since = d["created"]
+    up_years = d["now"].year - since.year - ((d["now"].month, d["now"].day) < (since.month, since.day))
+    anniversary = since.replace(year=since.year + up_years)
+    public = d["repos"] - d["private"]
+    rows = [
+        ("Uptime", f"{up_years} years, {(d['now'] - anniversary).days} days"),
+        ("Location", d["location"]),
+        ("Repos", f"{d['repos']} original · {public} public · {d['private']} private"),
+        ("Orgs", str(d["orgs"])),
+        ("Commits", f"{d['commits']:,} authored"),
+        ("Contribs", f"{sum(years.values()):,} since {since.year}"),
+        ("Busiest", f"{peak}, {years[peak]:,} contributions"),
+        ("Focus", FOCUS),
+    ]
+    x, vx = 316, 440
+    body = [
+        prompt(t, 36, 70, "neofetch"),
+        eye(t, 36, 104),
+        f'<text x="{x}" y="104" font-size="16" font-weight="700" fill="{t["prompt"]}">fred<tspan fill="{t["fg"]}">@</tspan>vision360deg</text>',
+        f'<path d="M{x} 116H{x + 17 * 16 * CHAR}" stroke="{t["muted"]}" stroke-dasharray="6 3"/>',
+    ]
+    for i, (key, value) in enumerate(rows):
+        y = 142 + i * 24
+        body.append(f'<text x="{x}" y="{y}" font-size="14" font-weight="700" fill="{t["accent"]}">{key}</text>'
+                    f'<text x="{vx}" y="{y}" font-size="14" fill="{t["fg"]}">{esc(value)}</text>')
+
+    y = 142 + len(rows) * 24
+    body.append(f'<text x="{x}" y="{y}" font-size="14" font-weight="700" fill="{t["accent"]}">Languages</text>')
+    top, rest = d["languages"][:6], sum(share for _, share, _ in d["languages"][6:])
+    segments = [*top, ("Other", rest, t["faint"])]
+    bar_x, bar_w = vx, W - vx - 36
+    body.append(f'<clipPath id="bar"><rect x="{bar_x}" y="{y - 11}" width="{bar_w}" height="12" rx="6"/></clipPath><g clip-path="url(#bar)">')
+    cursor = bar_x
+    for _, share, color in segments:
+        body.append(f'<rect x="{num(cursor)}" y="{y - 11}" width="{num(share * bar_w + 0.5)}" height="12" fill="{color}"/>')
+        cursor += share * bar_w
+    body.append("</g>")
+    lx, ly = vx, y + 24
+    for lang, share, color in segments:
+        label = f"{lang} {share * 100:.0f}%"
+        width = 14 + len(label) * 12 * CHAR + 16
+        if lx + width > W - 30:
+            lx, ly = vx, ly + 20
+        body.append(f'<circle cx="{num(lx + 4)}" cy="{ly - 4}" r="4" fill="{color}"/>'
+                    f'<text x="{num(lx + 14)}" y="{ly}" font-size="12" fill="{t["muted"]}">{esc(label)}</text>')
+        lx += width
+
+    blocks_y = 104 + 13 * 13 + 22
+    for i, color in enumerate(t["ansi"]):
+        body.append(f'<rect x="{36 + i * 31}" y="{blocks_y}" width="27" height="14" rx="2" fill="{color}"/>')
+    height = max(ly, blocks_y + 14) + 30
+    label = f"neofetch: {d['repos']} repositories, {sum(years.values()):,} contributions since {since.year}"
+    return window(t, height, "fred@vision360deg: ~ — neofetch", label, "".join(body))
+
+
+def journey(t: dict, d: dict) -> str:
+    years = sorted(d["years"].items(), reverse=True)
+    peak = max(total for _, total in years)
+    head = years[0][0]
+    x_node, x_year, x_bar, bar_w, x_msg = 44, 64, 120, 240, 414
+    top, step = 104, 30
+    body = [prompt(t, 36, 70, "git log --graph --oneline"),
+            f'<path d="M{x_node} {top - 5}V{top - 5 + (len(years) - 1) * step}" stroke="{t["border"]}" stroke-width="2"/>']
+    for i, (year, total) in enumerate(years):
+        y = top + i * step
+        era = t["prompt"] if year >= AI_ERA else t["swift"]
+        if year == head:
+            body.append(f'<circle cx="{x_node}" cy="{y - 5}" r="9.5" fill="none" stroke="{t["accent"]}" stroke-width="1.5"/>')
+        body.append(f'<circle cx="{x_node}" cy="{y - 5}" r="5.5" fill="{era}"/>'
+                    f'<text x="{x_year}" y="{y}" font-size="14" font-weight="700" fill="{t["fg"]}">{year}</text>')
+        width = max(3, total / peak * bar_w)
+        level = 4 if total > peak * 0.66 else 3 if total > peak * 0.25 else 2
+        start = 0.2 + i * 0.07
+        body.append(
+            f'<rect x="{x_bar}" y="{y - 13}" width="{num(width)}" height="12" rx="3" fill="{t["cells"][level]}">'
+            f'<animate attributeName="width" values="0;0;{num(width)}" keyTimes="0;{start / (start + 0.6):.4f};1" '
+            f'dur="{num(start + 0.6)}s" fill="freeze"/></rect>'
+            f'<g>{fade(start + 0.45, 0.3)}<text x="{num(x_bar + width + 8)}" y="{y - 2}" font-size="12" fill="{t["muted"]}">{total:,}</text></g>'
+        )
+        ref, message = MILESTONES.get(year, (None, ""))
+        if year == head:
+            ref = "HEAD -> main"
+        parts = []
+        if ref == "HEAD -> main":
+            parts.append(f'<tspan fill="{t["tag"]}">(</tspan><tspan fill="{t["accent"]}" font-weight="700">HEAD -&gt; </tspan>'
+                         f'<tspan fill="{t["prompt"]}" font-weight="700">main</tspan><tspan fill="{t["tag"]}">) </tspan>')
+        elif ref:
+            parts.append(f'<tspan fill="{t["tag"]}" font-weight="700">({esc(ref)}) </tspan>')
+        parts.append(f'<tspan fill="{t["fg"] if year >= AI_ERA or ref else t["muted"]}">{esc(message)}</tspan>')
+        body.append(f'<text x="{x_msg}" y="{y}" font-size="13">{"".join(parts)}</text>')
+
+    y = top + len(years) * step + 10
+    body.append(
+        f'<circle cx="{x_node}" cy="{y - 4}" r="5" fill="{t["swift"]}"/><text x="{x_node + 12}" y="{y}" font-size="12" fill="{t["muted"]}">swift era</text>'
+        f'<circle cx="{x_node + 112}" cy="{y - 4}" r="5" fill="{t["prompt"]}"/><text x="{x_node + 124}" y="{y}" font-size="12" fill="{t["muted"]}">ai era</text>'
+        f'<text x="{W - 36}" y="{y}" font-size="12" text-anchor="end" fill="{t["faint"]}">bars: contributions per year, public + private</text>'
+    )
+    label = "git log: contributions per year since " + str(years[-1][0])
+    return window(t, y + 26, "fred@vision360deg: ~/journey — git log", label, "".join(body))
+
+
+def stack(t: dict, icons: dict[str, tuple[str, str, str]]) -> str:
+    tile_w, tile_h, pitch_x, pitch_y, x0, top = 68, 60, 72, 70, 118, 92
+    body = [prompt(t, 36, 70, "ls ~/stack")]
+    for row, (folder, items) in enumerate(STACK):
+        y = top + row * pitch_y
+        body.append(f'<text x="36" y="{y + tile_h / 2 + 5}" font-size="14" font-weight="700" fill="{t["prompt"]}">{folder}</text>')
+        for col, (label, url, color) in enumerate(items):
+            x = x0 + col * pitch_x
+            view_box, rule, shapes = icons[url]
+            ink = legible(color, t["tile"], t["fg"], t["min_contrast"])
+            body.append(
+                f'<rect x="{x + .5}" y="{y + .5}" width="{tile_w - 1}" height="{tile_h - 1}" rx="10" fill="{t["tile"]}" stroke="{t["border"]}"/>'
+                f'<svg x="{x + tile_w / 2 - 13}" y="{y + 9}" width="26" height="26" viewBox="{view_box}">'
+                f'<g fill="{ink}" fill-rule="{rule}">{shapes}</g></svg>'
+                f'<text x="{x + tile_w / 2}" y="{y + 50}" font-size="10" text-anchor="middle" fill="{t["muted"]}">{esc(label)}</text>'
+            )
+    height = top + len(STACK) * pitch_y + 14
+    label = "Tech stack: " + ", ".join(label for _, items in STACK for label, _, _ in items)
+    return window(t, height, "fred@vision360deg: ~/stack — ls", label, "".join(body))
+
+
+def main() -> None:
+    data = collect()
+    urls = sorted({url for _, items in STACK for _, url, _ in items})
+    with ThreadPoolExecutor(8) as pool:
+        icons = dict(zip(urls, pool.map(lambda u: glyph(fetch(u)), urls)))
+    ASSETS.mkdir(exist_ok=True)
+    for theme, t in THEMES.items():
+        cards = {"hero": hero(t), "neofetch": neofetch(t, data), "journey": journey(t, data), "stack": stack(t, icons)}
+        for name, svg in cards.items():
+            (ASSETS / f"{name}-{theme}.svg").write_text(svg, encoding="utf-8")
+    print(f"wrote {len(THEMES) * 4} cards to {ASSETS}")
+
+
+if __name__ == "__main__":
+    main()
