@@ -1,0 +1,22 @@
+name: lockdown
+
+on:
+  schedule:
+    - cron: "41 4 1 * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  renew:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # GitHub caps interaction limits at six months. Renewing them every month keeps
+      # comments and other interactions limited to collaborators for good.
+      - name: Renew interaction limits
+        env:
+          GH_TOKEN: ${{ secrets.PROFILE_TOKEN }}
+        run: |
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/interaction-limits" \
+            -f limit=collaborators_only -f expiry=six_months --silent
