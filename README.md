@@ -136,5 +136,3 @@ A home-made classifier cascade on Haar-like features, trained up to stage 11 and
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/vision360deg/vision360deg/output/github-snake.svg">
   <img alt="A snake eating my contribution graph" src="https://raw.githubusercontent.com/vision360deg/vision360deg/output/github-snake-dark.svg" width="100%">
 </picture>
-
-<p align="center"><sub>Cards redrawn monthly from the GitHub API by <a href="scripts/build_assets.py">scripts/build_assets.py</a>. Totals include private and organization repositories.</sub></p>
