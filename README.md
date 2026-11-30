@@ -1,4 +1,4 @@
-<!-- The cards in assets/ are drawn by scripts/build_assets.py; .github/workflows/cards.yml redraws them monthly. -->
+<!-- The cards in assets/ are drawn by scripts/build_assets.py and the snake by Platane/snk; .github/workflows/cards.yml redraws them monthly. -->
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg">
@@ -164,7 +164,7 @@ A home-made classifier cascade on Haar-like features, trained up to stage 11 and
 ## ~/contributions
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/vision360deg/vision360deg/output/github-snake-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/vision360deg/vision360deg/output/github-snake.svg">
-  <img alt="A snake eating my contribution graph" src="https://raw.githubusercontent.com/vision360deg/vision360deg/output/github-snake-dark.svg" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/snake-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/snake-light.svg">
+  <img alt="A snake eating my contribution graph" src="assets/snake-dark.svg" width="100%">
 </picture>

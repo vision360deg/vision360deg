@@ -668,7 +668,7 @@ def stats_of(d: dict) -> dict:
 def change_message(old: dict | None, new: dict) -> str:
     """Commit message naming what moved since the previous snapshot."""
     if old is None:
-        return "Update profile cards\n"
+        return "Update profile cards\n\n- First snapshot of the card totals\n"
     repos = "{total} ({public} public, {private} private)"
     body = [
         f"- Contributions in {year}: {old['contributions'].get(year, 0):,} → {total:,}"
