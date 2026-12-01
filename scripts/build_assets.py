@@ -7,7 +7,8 @@ totals only: no private repository name ends up in an SVG or in assets/stats.jso
 the snapshot of those totals that the next run compares against.
 
     gh auth login                    # needs the `repo` and `read:org` scopes
-    python3 scripts/build_assets.py  # rewrites the cards, assets/tags/ and assets/stats.json
+    python3 scripts/build_assets.py  # rewrites the cards, assets/tags/ and assets/stats.json, and
+                                     # tidies the snake that Platane/snk draws (see tidy_snake)
 
 .github/workflows/cards.yml runs it on the 1st of each month with the PROFILE_TOKEN secret
 as GH_TOKEN, and passes --message to get a commit message that names what changed.
@@ -29,6 +30,7 @@ from xml.sax.saxutils import escape
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 STATS = ASSETS / "stats.json"
+SNAKES = (ASSETS / "snake-light.svg", ASSETS / "snake-dark.svg")
 EXCLUDE = {"vision360deg/resume"}  # outdated and archived
 
 NAME = "Fred Pal"
@@ -653,6 +655,44 @@ def tag_strip(t: dict, labels: list[str], icons: dict[str, tuple[str, str, str]]
     )
 
 
+def tidy_snake(svg: str) -> str:
+    """Keep Platane/snk's snake inside a complete contribution grid.
+
+    snk routes the snake through lanes above and below the grid, where it shows outside the
+    squares: clip it to the outer edges of the squares and trim the empty margins. The current
+    week is drawn only up to today, so fill the rest of its column with empty squares.
+    """
+    if 'clip-path="url(#grid)"' in svg:
+        return svg
+    rects = [dict(re.findall(r'([\w-]+)="([^"]*)"', tag)) for tag in re.findall(r"<rect\b[^>]*>", svg)]
+    size = float(re.search(r"\.c\{(?:[^}]*;)?width:([\d.]+)px", svg).group(1))  # cells are sized in CSS
+    cell_rects = [r for r in rects if r.get("class", "").split()[:1] == ["c"]]
+    cells = {(float(r["x"]), float(r["y"])) for r in cell_rects}
+    bar = [(float(r["x"]) + float(r["width"]), float(r["y"]) + float(r["height"]))
+           for r in rects if r.get("class", "").split()[:1] == ["u"]]
+
+    corner = f'rx="{cell_rects[0].get("rx", "2")}" ry="{cell_rects[0].get("ry", "2")}"'
+    columns, rows = sorted({x for x, _ in cells}), sorted({y for _, y in cells})
+    filler = "".join(f'<rect class="c" x="{num(x)}" y="{num(y)}" {corner}/>'
+                     for x in columns for y in rows if (x, y) not in cells)
+    last_cell = list(re.finditer(r'<rect class="c\b[^>]*>', svg))[-1].end()
+    svg = svg[:last_cell] + filler + svg[last_cell:]
+
+    x0, y0 = min(x for x, _ in cells), min(y for _, y in cells)
+    x1, y1 = max(x for x, _ in cells) + size, max(y for _, y in cells) + size
+    left, top = x0 - 2, y0 - 2
+    width = max([x1 + 2, *(x for x, _ in bar)]) - left
+    height = max([y1 + 2, *(y + 2 for _, y in bar)]) - top
+    svg = re.sub(r"<svg\b[^>]*>", f'<svg viewBox="{num(left)} {num(top)} {num(width)} {num(height)}" width="{num(width)}" '
+                 f'height="{num(height)}" xmlns="http://www.w3.org/2000/svg">', svg, count=1)
+    snake = re.findall(r'<rect class="s\b[^>]*>', svg)
+    for tag in snake:
+        svg = svg.replace(tag, "", 1)
+    clip = (f'<clipPath id="grid"><rect x="{num(x0)}" y="{num(y0)}" width="{num(x1 - x0)}" height="{num(y1 - y0)}"/>'
+            f'</clipPath><g clip-path="url(#grid)">{"".join(snake)}</g>')
+    return svg.replace("</svg>", clip + "</svg>", 1)
+
+
 def stats_of(d: dict) -> dict:
     """Totals worth comparing between runs: what the cards show, without the drawing."""
     return {
@@ -718,6 +758,9 @@ def main() -> None:
             (ASSETS / f"{name}-{theme}.svg").write_text(svg, encoding="utf-8")
         for project, labels in PROJECT_TAGS.items():
             (ASSETS / "tags" / f"{project}-{theme}.svg").write_text(tag_strip(t, labels, icons), encoding="utf-8")
+    for snake in SNAKES:
+        if snake.exists():
+            snake.write_text(tidy_snake(snake.read_text(encoding="utf-8")), encoding="utf-8")
 
     stats = stats_of(data)
     previous = json.loads(STATS.read_text(encoding="utf-8")) if STATS.exists() else None
