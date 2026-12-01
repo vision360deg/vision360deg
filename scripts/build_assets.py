@@ -157,6 +157,7 @@ THEMES = {
         "fg": "#e6edf3", "muted": "#8b949e", "faint": "#6e7681",
         "prompt": "#3fb950", "accent": "#58a6ff", "tag": "#d29922", "swift": "#f0883e",
         "cells": ("#161b22", "#0e4429", "#006d32", "#26a641", "#39d353"),
+        "snake": ("#79c0ff", "#1f6feb"),  # the snake darkens from the first colour to the second as it grows
         "pupil": "#010409", "shine": "#e6edf3", "min_contrast": 3.0,
         # eye cells: (outline, white of the eye, iris rim, iris)
         "eye": ("#006d32", "#26a641", "#0e4429", "#006d32"),
@@ -167,6 +168,7 @@ THEMES = {
         "fg": "#1f2328", "muted": "#59636e", "faint": "#818b98",
         "prompt": "#1a7f37", "accent": "#0969da", "tag": "#9a6700", "swift": "#bc4c00",
         "cells": ("#ebedf0", "#9be9a8", "#40c463", "#30a14e", "#216e39"),
+        "snake": ("#218bff", "#0550ae"),
         "pupil": "#1f2328", "shine": "#ffffff", "min_contrast": 2.3,
         "eye": ("#40c463", "#9be9a8", "#216e39", "#30a14e"),
         "ansi": ("#cf222e", "#9a6700", "#1a7f37", "#0969da", "#8250df", "#1b7c83", "#6e7781", "#24292f"),
@@ -672,57 +674,83 @@ def tag_strip(t: dict, labels: list[str], icons: dict[str, tuple[str, str, str]]
     )
 
 
-SNAKE_LENGTH = 4                       # squares long at the start, one more for every square eaten
+SNAKE_LENGTH = 4                       # segments at the start
 SNAKE_SIZES = (13, 11)                 # head and body squares (px)
 SNAKE_STEP, SNAKE_FASTEST = .25, .1    # seconds to cross one square at the start, and at most speed
 SNAKE_SPEEDUP = (6, .93)               # every 6 squares eaten, a step takes 7% less time
+SNAKE_TAIL = 6                         # segments over which the tail of a long snake fades out
+SNAKE_RAMP = .08                       # seconds a segment takes to grow or fade, less than any step
 SNAKE_INTRO, SNAKE_REST, SNAKE_FADE = .6, 1.5, .8  # seconds: fade in, rest after the last square, fade out
 
 
-def snake_game(calendar: list[list[int]]) -> tuple[list[tuple[int, int]], list[int]]:
-    """Play Snake on the contribution grid; return the head's walk and the steps of it that eat a square.
+def snake_game(calendar: list[list[int]]) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """Play Snake on the contribution grid; return the head's walk and the (step, level) of each square eaten.
 
     The walk starts with the squares the snake lies on: the straight run in the top rows with the fewest
-    contributions under it (those are gone as the game starts). The snake grows by one square for every
-    square with contributions it eats, and never leaves the grid or runs into itself: it goes for the
-    nearest square it can reach and still find its tail from, and follows its tail the long way round
-    while no square is safe to go for.
+    contributions under it (those are gone as the game starts). Every square eaten grows the snake by a
+    quarter segment per contribution level, so only the brightest squares add a whole segment. The snake
+    never leaves the grid, runs into itself or brings its head within a square of its tail. It goes for
+    the nearest square it can eat and still fall in two squares behind its tail afterwards, follows its
+    tail while no square is safe, and when it gets cornered anyway, takes back its last choices for others.
     """
     cols, rows = len(calendar), len(calendar[0])
-    food = {(c, r) for c in range(cols) for r in range(rows) if calendar[c][r]}
 
     def neighbours(cell):
         c, r = cell
         return [(c + dc, r + dr) for dc, dr in ((0, 1), (1, 0), (0, -1), (-1, 0))
                 if 0 <= c + dc < cols and 0 <= r + dr < rows]
 
-    def advance(body, occupied, food, cell):
-        """Move the head onto cell and eat what is there; False if the snake runs into itself."""
-        if cell in food:
-            food.discard(cell)
-        else:
-            occupied[body.popleft()] -= 1
-        if occupied[cell]:
-            return False
-        body.append(cell)
-        occupied[cell] += 1
-        return True
+    class Snake:
+        """Its squares from tail to head, the two squares its tail left last, the squares left to eat
+        with their levels, and the quarter segments it has grown."""
 
-    def paths(body, occupied, goals, timed=False):
-        """Shortest paths from the head to the goal squares, nearest first, around the snake's body.
+        def __init__(self, body, food, quarters=0, trail=()):
+            self.body, self.food, self.quarters = deque(body), dict(food), quarters
+            self.occupied, self.trail = set(self.body), deque(trail, maxlen=2)
+
+        def copy(self):
+            return Snake(self.body, self.food, self.quarters, self.trail)
+
+        def move(self, cell) -> bool:
+            """Move the head onto cell and eat what is there; False if the snake runs into itself or its
+            head comes within a square of its tail, corners included."""
+            level = self.food.pop(cell, 0)
+            if -(-(self.quarters + level) // 4) == -(-self.quarters // 4):  # no new segment: the tail moves on
+                self.trail.append(self.body.popleft())
+                self.occupied.remove(self.trail[-1])
+            self.quarters += level
+            tail = self.body[0]
+            if cell in self.occupied or max(abs(cell[0] - tail[0]), abs(cell[1] - tail[1])) < 2:
+                return False
+            self.body.append(cell)
+            self.occupied.add(cell)
+            return True
+
+    def follow(snake, path):
+        """The snake after moving along path, worked out on a copy; None if a move is not allowed."""
+        snake = snake.copy()
+        return snake if all(snake.move(cell) for cell in path) else None
+
+    def paths(snake, goals, timed=False, walls=()):
+        """Shortest paths from the head to the goal squares, nearest first, around the snake's body and
+        never right next to where its tail will be by then (if it doesn't grow on the way).
 
         The tail's square is open, as the tail leaves it while the head moves; timed paths also cross
         squares the rest of the body will have left by the time the head gets there.
         """
+        body = snake.body
         head, tail = body[-1], body[0]
         leaves = {cell: j + 1 for j, cell in enumerate(body)}  # moves until the body leaves a square
         prev, depth, queue, found = {head: None}, {head: 0}, deque([head]), []
         while queue:
             cell = queue.popleft()
+            d = depth[cell] + 1
             for nxt in neighbours(cell):
-                if nxt in prev or occupied[nxt] and (depth[cell] + 1 < leaves[nxt] if timed else nxt != tail):
+                if nxt in prev or nxt in walls or nxt in snake.occupied and (d < leaves[nxt] if timed else nxt != tail):
                     continue
-                prev[nxt], depth[nxt] = cell, depth[cell] + 1
+                if d < len(body) and nxt not in goals and max(abs(nxt[0] - body[d][0]), abs(nxt[1] - body[d][1])) < 2:
+                    continue
+                prev[nxt], depth[nxt] = cell, d
                 queue.append(nxt)
                 if nxt in goals:
                     found.append(nxt)
@@ -732,36 +760,52 @@ def snake_game(calendar: list[list[int]]) -> tuple[list[tuple[int, int]], list[i
                 steps.append(prev[steps[-1]])
             yield steps[::-1]
 
-    def tail_path(body, occupied):
-        return next(paths(body, occupied, {body[0]}), None)
+    def tail_path(snake):
+        """The head's path to two squares behind its tail, from where it can follow the tail around:
+        [] if it is there already, None if it can't get there."""
+        goal = snake.trail[0] if snake.trail else snake.body[0]
+        if snake.body[-1] == goal:
+            return []
+        return next(paths(snake, {goal}, walls={*snake.trail, snake.body[0]} - {goal}), None)
 
+    def choices(snake):
+        """Ways forward, best first: paths to the nearest squares after which the head can still fall in
+        behind the tail, then single moves, those that keep the tail in reach the long way round first."""
+        for path in islice(paths(snake, snake.food, timed=True), 8):
+            end = follow(snake, path)
+            if end and (not end.food or tail_path(end) is not None):
+                yield path
+        moves = []
+        for cell in neighbours(snake.body[-1]):
+            if end := follow(snake, [cell]):
+                to_tail = tail_path(end)
+                moves.append((to_tail is not None, len(to_tail or ()), cell))
+        for *_, cell in sorted(moves, reverse=True):
+            yield [cell]
+
+    food = {(c, r): level for c, column in enumerate(calendar) for r, level in enumerate(column) if level}
     spawn = min((sum((c + i, r) in food for i in range(SNAKE_LENGTH)), r, c)
                 for r in range(rows) for c in range(cols - SNAKE_LENGTH + 1))
-    body = deque((spawn[2] + i, spawn[1]) for i in range(SNAKE_LENGTH))
-    walk, occupied, plan = list(body), Counter(body), []
-    eats = [k for k, cell in enumerate(walk) if cell in food]
-    food -= set(body)
-    while food and len(walk) < 20 * cols * rows:
-        if not plan:  # pick the nearest square the snake can eat and still reach its tail afterwards
-            for path in islice(paths(body, occupied, food, timed=True), 8):
-                trial = deque(body), Counter(occupied), set(food)
-                if all(advance(*trial, cell) for cell in path) and (not trial[2] or tail_path(*trial[:2])):
-                    plan = path
-                    break
-        if plan:
-            step = plan.pop(0)
-        else:  # no square is safe to go for yet: follow the tail, the long way round
-            options = []
-            for cell in neighbours(body[-1]):
-                trial = deque(body), Counter(occupied), set(food)
-                if advance(*trial, cell) and (to_tail := tail_path(*trial[:2])):
-                    options.append((len(to_tail), cell))
-            if not options:
-                break  # nowhere safe to go: game over
-            step = max(options)[1]
-        if step in food:
-            eats.append(len(walk))
-        advance(body, occupied, food, step)
+    walk = [(spawn[2] + i, spawn[1]) for i in range(SNAKE_LENGTH)]
+    eats = [(k, food.pop(cell)) for k, cell in enumerate(walk) if cell in food]  # gone as the game starts
+    snake, plan, decisions, retries = Snake(walk, food), [], [], 0
+    while snake.food and len(walk) < 20 * cols * rows:
+        if not plan:
+            saved = snake.copy()
+            decisions.append((saved, len(walk), len(eats), choices(saved)))
+            while (plan := next(decisions[-1][3], None)) is None:  # cornered: take back the last choice
+                decisions.pop()
+                if not decisions or retries == 2000:
+                    return walk, eats  # nowhere left to go: game over
+                retries += 1
+                saved, moved, eaten, _ = decisions[-1]
+                snake = saved.copy()
+                del walk[moved:], eats[eaten:]
+            plan = list(plan)
+        step = plan.pop(0)
+        if step in snake.food:
+            eats.append((len(walk), snake.food[step]))
+        snake.move(step)
         walk.append(step)
     return walk, eats
 
@@ -770,9 +814,9 @@ def snake_card(t: dict, calendar: list[list[int]]) -> str:
     """Last year's contribution grid with a game of Snake that eats every square with contributions."""
     walk, eats = snake_game(calendar)
     first, steps = SNAKE_LENGTH - 1, len(walk) - 1  # the head starts on walk[first]
-    grown = [k for k in eats if k > first]  # every square eaten after the start adds a segment
+    grown = [(k, level) for k, level in eats if k > first]  # the squares eaten during the game
     every, factor = SNAKE_SPEEDUP
-    paces, bites, eaten = [0.0] * (first + 1), set(grown), 0
+    paces, bites, eaten = [0.0] * (first + 1), {k for k, _ in grown}, 0
     for k in range(first + 1, steps + 1):  # step k takes the head from walk[k - 1] to walk[k]
         eaten += k - 1 in bites
         paces.append(max(SNAKE_FASTEST, SNAKE_STEP * factor ** (eaten // every)))
@@ -788,7 +832,20 @@ def snake_card(t: dict, calendar: list[list[int]]) -> str:
     def at(seconds: float) -> str:
         return frac(seconds / cycle)
 
-    bitten = {walk[k]: times[k] for k in eats}
+    # The snake's length in segments once it has eaten j squares, and when it eats the j-th.
+    lengths = [SNAKE_LENGTH + q / 4 for q in accumulate((level for _, level in grown), initial=0)]
+    changes = [0.0, *(times[k] for k, _ in grown)]
+
+    def track(values: list[str]) -> str:
+        """values and keyTimes for something that turns into values[j] when the j-th square is eaten."""
+        frames = [(0.0, values[0])]
+        for j in range(1, len(values)):
+            if values[j] != values[j - 1]:
+                frames += [(changes[j], values[j - 1]), (changes[j] + SNAKE_RAMP, values[j])]
+        frames.append((cycle, values[-1]))
+        return f'values="{";".join(v for _, v in frames)}" keyTimes="{";".join(at(s) for s, _ in frames)}"'
+
+    bitten = {walk[k]: times[k] for k, _ in eats}
     cells = []
     for c, column in enumerate(calendar):
         for r, level in enumerate(column):
@@ -809,25 +866,34 @@ def snake_card(t: dict, calendar: list[list[int]]) -> str:
     route = "M" + " L".join(f"{walk[k][0] * pitch} {walk[k][1] * pitch}" for k in turns)
     knots = {first, steps, *(k for k in range(first + 1, steps) if paces[k + 1] != paces[k])}
     segments = []
-    for i in reversed(range(SNAKE_LENGTH + len(grown))):  # the head is drawn last, on top
+    for i in reversed(range(math.ceil(lengths[-1]))):  # the head is drawn last, on top
         moments = sorted(knots | {i} if first < i < steps else knots)
         points = [max(first - i, 0), *(max(k - i, 0) for k in moments), max(steps - i, 0)]
         side = SNAKE_SIZES[0] if i == 0 else SNAKE_SIZES[1]
-        segment = (f'<rect x="{num(8 - side / 2)}" y="{num(8 - side / 2)}" width="{num(side)}" height="{num(side)}" '
+        segment = (f'<rect x="{num(-side / 2)}" y="{num(-side / 2)}" width="{num(side)}" height="{num(side)}" '
                    f'rx="{num(side * .3)}"><animateMotion {loop} calcMode="linear" '
                    f'keyTimes="0;{";".join(at(times[k]) for k in moments)};1" '
                    f'keyPoints="{";".join(frac(p / steps) for p in points)}"><mpath xlink:href="#route"/></animateMotion>')
-        if i >= SNAKE_LENGTH:  # grows out of the tail when the snake eats
-            segment += (f'<animate attributeName="opacity" {loop} calcMode="discrete" values="0;1" '
-                        f'keyTimes="0;{at(times[grown[i - SNAKE_LENGTH]])}"/>')
+        grow = [min(max(length - i, 0), 1) for length in lengths]  # how much of the segment there is yet
+        if min(grow) < 1:
+            segment += f'<animateTransform attributeName="transform" type="scale" {loop} {track(list(map(frac, grow)))}/>'
+        fade = [min(max((length - i) / min(SNAKE_TAIL, length / 2), 0), 1) for length in lengths]  # toward the tail
+        if min(fade) < 1:
+            segment += f'<animate attributeName="opacity" {loop} {track(list(map(frac, fade)))}/>'
         segments.append(segment + "</rect>")
-    fade = f'<animate attributeName="opacity" {loop} values="0;1;1;0" keyTimes="0;{at(SNAKE_INTRO)};{at(rest)};1"/>'
+
+    light, dark = ([int(color[i:i + 2], 16) for i in (1, 3, 5)] for color in t["snake"])
+    growth = lengths[-1] - SNAKE_LENGTH or 1
+    shades = ["#" + "".join(f"{round(a + (b - a) * (length - SNAKE_LENGTH) / growth):02x}" for a, b in zip(light, dark))
+              for length in lengths]  # darker as the snake grows
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" '
         f'height="{height}" viewBox="0 0 {width} {height}" role="img">'
         f'<title>A game of Snake eating my contributions of the last year</title>'
         f'<defs><path id="route" d="{route}"/></defs>{"".join(cells)}'
-        f'<g fill="{t["accent"]}">{fade}{"".join(segments)}</g></svg>\n'
+        f'<g transform="translate(8 8)" fill="{shades[0]}"><animate attributeName="fill" {loop} {track(shades)}/>'
+        f'<animate attributeName="opacity" {loop} values="0;1;1;0" keyTimes="0;{at(SNAKE_INTRO)};{at(rest)};1"/>'
+        f'{"".join(segments)}</g></svg>\n'
     )
 
 

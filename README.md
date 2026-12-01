@@ -24,14 +24,6 @@
   <img alt="neofetch-style card with my time on GitHub, repositories, organizations, commits, contributions and language mix, private repositories included" src="assets/neofetch-dark.svg" width="100%">
 </picture>
 
-## ~/contributions
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/snake-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/snake-light.svg">
-  <img alt="A snake eating my contribution graph" src="assets/snake-dark.svg" width="100%">
-</picture>
-
 ## ~/projects
 
 <table>
@@ -152,6 +144,14 @@ A home-made classifier cascade on Haar-like features, trained up to stage 11 and
 </table>
 
 <sub>Also: an entry for the <a href="https://github.com/vision360deg/SkyItalia-Customer-Support">Yellotech × ElevenLabs hackathon</a> (Milan, March 2026) · an LLM-powered web scraper (OpenAI, Gemini, Groq, Selenium) · a customer-service prototype · a brand site in React and Framer Motion · <a href="https://github.com/vision360deg/digimarketball">digimarketball</a>, a site for digital-marketing agencies · <a href="https://github.com/vision360deg/YouTube-Downloader">YouTube-Downloader</a>, a playlist downloader.</sub>
+
+## ~/contributions
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/snake-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/snake-light.svg">
+  <img alt="A snake eating my contribution graph" src="assets/snake-dark.svg" width="100%">
+</picture>
 
 ## ~/journey
 
