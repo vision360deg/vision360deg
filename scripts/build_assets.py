@@ -28,12 +28,10 @@ from datetime import datetime, timedelta, timezone
 from itertools import accumulate, count, islice
 from pathlib import Path
 from xml.sax.saxutils import escape
-from zoneinfo import ZoneInfo
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 STATS = ASSETS / "stats.json"
 EXCLUDE = {"vision360deg/resume"}  # outdated and archived
-TIMEZONE = ZoneInfo("CET")  # my GitHub time zone: when the grid's days start, and the times in the snake's log
 
 NAME = "Fred Pal"
 HEADLINE = "I build stuff"
@@ -266,6 +264,19 @@ def uptime(created: datetime, now: datetime) -> str:
     return text + (f"{months} month{'s' * (months != 1)}" if months else "exactly")
 
 
+def local(stamp: str) -> datetime:
+    """A UTC timestamp in my time zone, Central European Time: an hour ahead of UTC, two in summer time,
+    which runs from 01:00 UTC on the last Sunday of March to the same on the last Sunday of October.
+    Spelled out because the runners' time zone database lacks the old CET name."""
+    moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+    def last_sunday(month: int) -> datetime:
+        end = datetime(moment.year, month + 1, 1, 1, tzinfo=timezone.utc) - timedelta(days=1)
+        return end - timedelta(days=(end.weekday() + 1) % 7)
+
+    return moment.astimezone(timezone(timedelta(hours=2 if last_sunday(3) <= moment < last_sunday(10) else 1)))
+
+
 def day_log(login: str, started: str, ended: str, squares: dict[str, tuple[int, int, int]], commits: list[str]) -> dict:
     """What went into each square of the contribution grid: {(column, row): (date, count, items, time)}.
 
@@ -287,7 +298,7 @@ def day_log(login: str, started: str, ended: str, squares: dict[str, tuple[int, 
 
     def seen(stamp: str) -> str:
         """The day of a contribution made at stamp, noting its time of day."""
-        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(TIMEZONE)
+        moment = local(stamp)
         date = moment.date().isoformat()
         last[date] = max(last.get(date, ""), moment.strftime("%H:%M"))
         return date
