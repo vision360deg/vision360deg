@@ -150,7 +150,7 @@ A home-made classifier cascade on Haar-like features, trained up to stage 11 and
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/snake-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/snake-light.svg">
-  <img alt="A snake eating my contribution graph" src="assets/snake-dark.svg" width="100%">
+  <img alt="A terminal running Snake on my contribution graph, logging the contributions of each square it eats" src="assets/snake-dark.svg" width="100%">
 </picture>
 
 ## ~/journey

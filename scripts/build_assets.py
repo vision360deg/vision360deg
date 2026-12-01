@@ -24,14 +24,16 @@ import subprocess
 import urllib.request
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from itertools import accumulate, count, islice
 from pathlib import Path
 from xml.sax.saxutils import escape
+from zoneinfo import ZoneInfo
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 STATS = ASSETS / "stats.json"
 EXCLUDE = {"vision360deg/resume"}  # outdated and archived
+TIMEZONE = ZoneInfo("CET")  # my GitHub time zone: when the grid's days start, and the times in the snake's log
 
 NAME = "Fred Pal"
 HEADLINE = "I build stuff"
@@ -201,10 +203,43 @@ query($login: String!, $from: DateTime!, $to: DateTime!) {
 CALENDAR_QUERY = """
 query($login: String!) {
   user(login: $login) {
-    contributionsCollection { contributionCalendar { weeks { contributionDays { weekday contributionLevel } } } }
+    contributionsCollection {
+      startedAt endedAt
+      contributionCalendar { weeks { contributionDays { weekday date contributionCount contributionLevel } } }
+    }
   }
 }"""
 LEVELS = {"NONE": 0, "FIRST_QUARTILE": 1, "SECOND_QUARTILE": 2, "THIRD_QUARTILE": 3, "FOURTH_QUARTILE": 4}
+
+DAY_QUERY = """
+query($login: String!, $from: DateTime!, $to: DateTime!) {
+  user(login: $login) {
+    contributionsCollection(from: $from, to: $to) {
+      commitContributionsByRepository(maxRepositories: 100) {
+        repository { ...repo }
+        contributions(first: 100) { nodes { occurredAt commitCount } }
+      }
+      pullRequestContributions(first: 100) { nodes { occurredAt pullRequest { repository { ...repo } } } }
+      issueContributions(first: 100) { nodes { occurredAt issue { repository { ...repo } } } }
+      pullRequestReviewContributions(first: 100) { nodes { occurredAt pullRequestReview { repository { ...repo } } } }
+      repositoryContributions(first: 100) { nodes { occurredAt repository { ...repo } } }
+    }
+  }
+}
+fragment repo on Repository { name isFork isPrivate owner { login } }"""
+KINDS = ("commit", "PR", "issue", "review", "repo", "fork", "private")  # the order a day's log lists them in
+
+HISTORY_QUERY = """
+query($owner: String!, $name: String!, $author: ID!, $since: GitTimestamp!, $until: GitTimestamp!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { target { ... on Commit {
+      history(author: {id: $author}, since: $since, until: $until, first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { authoredDate }
+      }
+    } } }
+  }
+}"""
 
 
 def gh(*args: str) -> str:
@@ -231,6 +266,64 @@ def uptime(created: datetime, now: datetime) -> str:
     return text + (f"{months} month{'s' * (months != 1)}" if months else "exactly")
 
 
+def day_log(login: str, started: str, ended: str, squares: dict[str, tuple[int, int, int]], commits: list[str]) -> dict:
+    """What went into each square of the contribution grid: {(column, row): (date, count, items, time)}.
+
+    squares maps each date to its (column, row, contributions); commits are when I authored commits over
+    the same year. items are (kind, count, repository), kind one of KINDS, and time is when the day's
+    last contribution I can see a time for was made, or None. Only my public repositories that aren't
+    forks are named; forks, other people's repositories and private work are counted without names.
+    """
+    start, end = (datetime.fromisoformat(s.replace("Z", "+00:00")) for s in (started, ended))
+    spans, step = [], timedelta(days=28)  # four weeks at a time, so no list runs past its first 100 items
+    while start <= end:
+        spans.append({"from": start.isoformat(), "to": min(start + step - timedelta(seconds=1), end).isoformat()})
+        start += step
+    with ThreadPoolExecutor(8) as pool:
+        windows = list(pool.map(lambda span: graphql(DAY_QUERY, login=login, **span)["user"]["contributionsCollection"], spans))
+
+    tallies: dict[str, Counter] = {}
+    last: dict[str, str] = {}  # the time of each day's last contribution
+
+    def seen(stamp: str) -> str:
+        """The day of a contribution made at stamp, noting its time of day."""
+        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(TIMEZONE)
+        date = moment.date().isoformat()
+        last[date] = max(last.get(date, ""), moment.strftime("%H:%M"))
+        return date
+
+    def add(date: str, kind: str, repo: dict, count: int = 1) -> None:
+        if date not in squares or repo["isPrivate"]:  # private work is what the public items leave over
+            return
+        named = repo["owner"]["login"] == login and not repo["isFork"]
+        if kind == "repo" and repo["isFork"]:
+            kind = "fork"
+        tallies.setdefault(date, Counter())[kind, repo["name"] if named else None] += count
+
+    for stamp in commits:
+        seen(stamp)
+    for window in windows:
+        for entry in window["commitContributionsByRepository"]:
+            for node in entry["contributions"]["nodes"]:  # commits come dated by day already
+                add(node["occurredAt"][:10], "commit", entry["repository"], node["commitCount"])
+        for field, kind, key in (("pullRequestContributions", "PR", "pullRequest"), ("issueContributions", "issue", "issue"),
+                                 ("pullRequestReviewContributions", "review", "pullRequestReview")):
+            for node in window[field]["nodes"]:
+                add(seen(node["occurredAt"]), kind, node[key]["repository"])
+        for node in window["repositoryContributions"]["nodes"]:
+            add(seen(node["occurredAt"]), "repo", node["repository"])
+
+    log = {}
+    for date, (column, row, count) in squares.items():
+        if count:
+            items = [(kind, n, name) for (kind, name), n in tallies.get(date, Counter()).items()]
+            private = count - sum(n for _, n, _ in items)
+            items += [("private", private, None)] * (private > 0)
+            items.sort(key=lambda item: (KINDS.index(item[0]), -item[1], item[2] or ""))
+            log[column, row] = (date, count, items, last.get(date))
+    return log
+
+
 def collect() -> dict:
     user = json.loads(gh("api", "user"))
     login = user["login"]
@@ -249,14 +342,41 @@ def collect() -> dict:
     created = datetime.fromisoformat(user["created_at"].replace("Z", "+00:00"))
     now = datetime.now(timezone.utc)
 
+    # Last year's contribution grid, one column per week. The first and last weeks are partial,
+    # so days outside the year stay at level 0 and the grid is always a full rectangle.
+    grid = graphql(CALENDAR_QUERY, login=login)["user"]["contributionsCollection"]
+    weeks = grid["contributionCalendar"]["weeks"]
+    calendar, squares = [[0] * 7 for _ in weeks], {}
+    for c, (column, week) in enumerate(zip(calendar, weeks)):
+        for day in week["contributionDays"]:
+            column[day["weekday"]] = LEVELS[day["contributionLevel"]]
+            squares[day["date"]] = (c, day["weekday"], day["contributionCount"])
+
     def year_total(year: int) -> tuple[int, int]:
         span = {"from": f"{year}-01-01T00:00:00Z", "to": f"{year}-12-31T23:59:59Z"}
         data = graphql(YEAR_QUERY, login=login, **span)
         return year, data["user"]["contributionsCollection"]["contributionCalendar"]["totalContributions"]
 
+    def commit_times(full_name: str) -> list[str]:
+        """When I authored each commit on the repository's default branch during the grid's year."""
+        owner, name = full_name.split("/")
+        stamps, page = [], {}
+        while True:
+            repo = graphql(HISTORY_QUERY, owner=owner, name=name, author=user["node_id"],
+                           since=grid["startedAt"], until=grid["endedAt"], **page)["repository"]
+            history = ((repo["defaultBranchRef"] or {}).get("target") or {}).get("history")
+            if not history:
+                return stamps
+            stamps += [node["authoredDate"] for node in history["nodes"]]
+            if not history["pageInfo"]["hasNextPage"]:
+                return stamps
+            page = {"after": history["pageInfo"]["endCursor"]}
+
+    names = [r["nameWithOwner"] for r in repos]
     with ThreadPoolExecutor(8) as pool:
-        stats = list(pool.map(repo_stats, [r["nameWithOwner"] for r in repos]))
+        stats = list(pool.map(repo_stats, names))
         years = dict(pool.map(year_total, range(created.year, now.year + 1)))
+        stamps = [stamp for found in pool.map(commit_times, names) for stamp in found]
 
     # Each repo weighs log10(bytes) times the share of its commits I authored, so
     # vendored code and template history do not drown out what I actually wrote.
@@ -279,13 +399,7 @@ def collect() -> dict:
     weight_sum = sum(weights.values()) or 1.0
     languages = sorted(((lang, w / weight_sum, colors[lang]) for lang, w in weights.items()), key=lambda x: -x[1])
 
-    # Last year's contribution grid, one column per week. The first and last weeks are partial,
-    # so days outside the year stay at level 0 and the grid is always a full rectangle.
-    weeks = graphql(CALENDAR_QUERY, login=login)["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
-    calendar = [[0] * 7 for _ in weeks]
-    for column, week in zip(calendar, weeks):
-        for day in week["contributionDays"]:
-            column[day["weekday"]] = LEVELS[day["contributionLevel"]]
+    log = day_log(login, grid["startedAt"], grid["endedAt"], squares, stamps)
 
     return {
         "login": login,
@@ -294,6 +408,7 @@ def collect() -> dict:
         "uptime": uptime(created, now),
         "years": years,
         "calendar": calendar,
+        "log": log,
         "repos": len(repos),
         "private": sum(r["isPrivate"] for r in repos),
         "orgs": len(orgs),
@@ -393,15 +508,22 @@ def prompt(t: dict, x: float, y: float, command: str, size: float = 15, start: f
     return f'<g>{fade(max(start - 0.2, 0.05), 0.05)}{arrow}</g>' + typed(uid, cx, y, size, text, len(command), start)
 
 
-def window(t: dict, height: int, title: str, label: str, body: str) -> str:
+def frame(t: dict, width: float, height: float, title: str) -> tuple[str, str]:
+    """A terminal window: the background with its title bar, and the border to draw over the contents."""
     chrome = (
-        f'<rect width="{W}" height="{height}" rx="12" fill="{t["bg"]}"/>'
-        f'<path d="M0 36V12A12 12 0 0 1 12 0H{W - 12}A12 12 0 0 1 {W} 12V36Z" fill="{t["bar"]}"/>'
-        f'<path d="M0 36.5H{W}" stroke="{t["border"]}"/>'
+        f'<rect width="{num(width)}" height="{num(height)}" rx="12" fill="{t["bg"]}"/>'
+        f'<path d="M0 36V12A12 12 0 0 1 12 0H{num(width - 12)}A12 12 0 0 1 {num(width)} 12V36Z" fill="{t["bar"]}"/>'
+        f'<path d="M0 36.5H{num(width)}" stroke="{t["border"]}"/>'
         + "".join(f'<circle cx="{22 + 20 * i}" cy="18" r="6" fill="{c}"/>' for i, c in enumerate(DOTS))
-        + f'<text x="{W / 2}" y="22.5" font-size="12" text-anchor="middle" fill="{t["muted"]}">{esc(title)}</text>'
+        + f'<text x="{num(width / 2)}" y="22.5" font-size="12" text-anchor="middle" fill="{t["muted"]}">{esc(title)}</text>'
     )
-    border = f'<rect x=".5" y=".5" width="{W - 1}" height="{height - 1}" rx="11.5" fill="none" stroke="{t["border"]}"/>'
+    border = (f'<rect x=".5" y=".5" width="{num(width - 1)}" height="{num(height - 1)}" rx="11.5" fill="none" '
+              f'stroke="{t["border"]}"/>')
+    return chrome, border
+
+
+def window(t: dict, height: int, title: str, label: str, body: str) -> str:
+    chrome, border = frame(t, W, height, title)
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{height}" viewBox="0 0 {W} {height}" role="img">'
         f'<title>{esc(label)}</title><style>text{{font-family:{FONT}}}</style>{chrome}{body}{border}</svg>\n'
@@ -810,8 +932,9 @@ def snake_game(calendar: list[list[int]]) -> tuple[list[tuple[int, int]], list[t
     return walk, eats
 
 
-def snake_card(t: dict, calendar: list[list[int]]) -> str:
-    """Last year's contribution grid with a game of Snake that eats every square with contributions."""
+def snake_card(t: dict, calendar: list[list[int]], log: dict) -> str:
+    """Last year's contribution grid with a game of Snake that eats every square with contributions,
+    over a terminal that logs what went into each square as the snake eats it."""
     walk, eats = snake_game(calendar)
     first, steps = SNAKE_LENGTH - 1, len(walk) - 1  # the head starts on walk[first]
     grown = [(k, level) for k, level in eats if k > first]  # the squares eaten during the game
@@ -886,14 +1009,82 @@ def snake_card(t: dict, calendar: list[list[int]]) -> str:
     growth = lengths[-1] - SNAKE_LENGTH or 1
     shades = ["#" + "".join(f"{round(a + (b - a) * (length - SNAKE_LENGTH) / growth):02x}" for a, b in zip(light, dark))
               for length in lengths]  # darker as the snake grows
+
+    # One terminal window: the command, the grid with the snake, then a line per square eaten,
+    # scrolling up as they come.
+    inset, grid_top, rows, lead, char = (W - width) / 2, 76, 12, 18, 12 * CHAR
+    log_top = grid_top + height + 16
+    tall = log_top + rows * lead + 14
+    x_clock = inset + 2  # lines up with the first column of squares
+    x_date, x_day, x_square = x_clock + 7 * char, x_clock + 18 * char, x_clock + 22 * char
+    x_count = x_square + 12 + 3 * char  # counts end here
+    x_items = x_count + 2 * char
+    room = int((W - x_clock - x_items) / char)  # characters left for what went into the square
+
+    def describe(kind: str, n: int, name: str | None) -> list[tuple[str, str]]:
+        if kind == "private":
+            return [(f"{n} private", t["faint"])]
+        if kind == "fork":
+            return [(f"forked {n} repo{'s' * (n != 1)}", t["muted"])]
+        lead_in = "new repo" if kind == "repo" else f"{n} {kind}{'s' * (n != 1)}"
+        if name:
+            return [(lead_in + " ", t["fg"]), (name, t["accent"])]
+        return [(lead_in if kind == "repo" else lead_in + " elsewhere", t["muted"])]
+
+    def entry(y: float, cell: tuple[int, int]) -> str:
+        date, count, items, clock = log[cell]
+        parts, used = [], 0
+        for index, item in enumerate(items):
+            piece = describe(*item)
+            length = sum(len(text) for text, _ in piece) + 3 * bool(parts)
+            if used + length > room - (len(f" · +{len(items)} more") if index < len(items) - 1 else 0):
+                parts.append((f"{' · ' * bool(parts)}+{len(items) - index} more", t["faint"]))
+                break
+            parts += [(" · ", t["faint"])] * bool(parts) + piece
+            used += length
+        spans = "".join(f'<tspan fill="{color}">{esc(text)}</tspan>' for text, color in parts)
+        return (
+            f'<rect x="{num(x_square)}" y="{y - 9}" width="9" height="9" rx="2" fill="{t["cells"][calendar[cell[0]][cell[1]]]}"/>'
+            f'<text y="{y}"><tspan x="{num(x_clock)}" fill="{t["faint"]}">{clock or "--:--"}</tspan>'
+            f'<tspan x="{num(x_date)}" fill="{t["muted"]}">{date}</tspan>'
+            f'<tspan x="{num(x_day)}" fill="{t["faint"]}">{datetime.fromisoformat(date).strftime("%a")}</tspan>'
+            f'<tspan x="{num(x_count - len(str(count)) * char)}" font-weight="700" fill="{t["fg"]}">{count}</tspan>'
+            f'<tspan x="{num(x_items)}">{spans}</tspan></text>'
+        )
+
+    baseline = log_top + 13
+    shows = [times[k] for k, _ in eats] + [times[-1] + .3]  # when each line comes up; the summary last
+    lines = []
+    for index, (k, _) in enumerate(eats):
+        lines.append(f'<g><animate attributeName="opacity" {loop} calcMode="discrete" values="0;1" '
+                     f'keyTimes="0;{at(shows[index])}"/>{entry(baseline + index * lead, walk[k])}</g>')
+    summary = (f"✓ {len(eats)} squares eaten · {sum(log[walk[k]][1] for k, _ in eats)} contributions · "
+               f"snake grew to {num(lengths[-1])} segments")
+    lines.append(f'<g><animate attributeName="opacity" {loop} calcMode="discrete" values="0;1" keyTimes="0;{at(shows[-1])}"/>'
+                 f'<text x="{num(x_clock)}" y="{baseline + len(eats) * lead}" fill="{t["prompt"]}">{esc(summary)}</text></g>')
+    frames, shift = [(0.0, 0)], 0
+    for index, seconds in enumerate(shows):  # scroll once all the lines of a moment are up
+        target = max(0, index - rows + 1) * lead
+        if target != shift and (index == len(shows) - 1 or shows[index + 1] != seconds):
+            frames += [(seconds, shift), (seconds + SNAKE_RAMP, target)]
+            shift = target
+    frames.append((cycle, shift))
+    chrome, border = frame(t, W, tall, "fred@vision360deg: ~/contributions — snake")
     return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" '
-        f'height="{height}" viewBox="0 0 {width} {height}" role="img">'
-        f'<title>A game of Snake eating my contributions of the last year</title>'
-        f'<defs><path id="route" d="{route}"/></defs>{"".join(cells)}'
+        f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{W}" '
+        f'height="{tall}" viewBox="0 0 {W} {tall}" role="img">'
+        f'<title>A game of Snake eating my contributions of the last year, logging what went into each square</title>'
+        f'<style>text{{font-family:{FONT}}}</style><defs><path id="route" d="{route}"/>'
+        f'<clipPath id="screen"><rect y="{log_top}" width="{W}" height="{rows * lead}"/></clipPath></defs>{chrome}'
+        f'{prompt(t, x_clock, 60, "snake --eat ~/contributions")}'
+        f'<g transform="translate({num(inset)} {grid_top})">{"".join(cells)}'
         f'<g transform="translate(8 8)" fill="{shades[0]}"><animate attributeName="fill" {loop} {track(shades)}/>'
         f'<animate attributeName="opacity" {loop} values="0;1;1;0" keyTimes="0;{at(SNAKE_INTRO)};{at(rest)};1"/>'
-        f'{"".join(segments)}</g></svg>\n'
+        f'{"".join(segments)}</g></g>'
+        f'<g clip-path="url(#screen)" font-size="12"><g><animate attributeName="opacity" {loop} values="1;1;0" '
+        f'keyTimes="0;{at(rest)};1"/><g><animateTransform attributeName="transform" type="translate" {loop} '
+        f'values="{";".join(f"0 {-y}" for _, y in frames)}" keyTimes="{";".join(at(s) for s, _ in frames)}"/>'
+        f'{"".join(lines)}</g></g></g>{border}</svg>\n'
     )
 
 
@@ -958,7 +1149,7 @@ def main() -> None:
     (ASSETS / "tags").mkdir(parents=True, exist_ok=True)
     for theme, t in THEMES.items():
         cards = {"hero": hero(t), "neofetch": neofetch(t, data), "journey": journey(t, data), "stack": stack(t, icons),
-                 "snake": snake_card(t, data["calendar"])}
+                 "snake": snake_card(t, data["calendar"], data["log"])}
         for name, svg in cards.items():
             (ASSETS / f"{name}-{theme}.svg").write_text(svg, encoding="utf-8")
         for project, labels in PROJECT_TAGS.items():
