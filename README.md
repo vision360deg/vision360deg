@@ -24,6 +24,14 @@
   <img alt="neofetch-style card with my time on GitHub, repositories, organizations, commits, contributions and language mix, private repositories included" src="assets/neofetch-dark.svg" width="100%">
 </picture>
 
+## ~/contributions
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/snake-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/snake-light.svg">
+  <img alt="A snake eating my contribution graph" src="assets/snake-dark.svg" width="100%">
+</picture>
+
 ## ~/projects
 
 <table>
@@ -159,12 +167,4 @@ A home-made classifier cascade on Haar-like features, trained up to stage 11 and
   <source media="(prefers-color-scheme: dark)" srcset="assets/stack-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/stack-light.svg">
   <img alt="Tech stack. AI: OpenAI, Claude, LangChain, LangGraph, Qdrant, Hugging Face, Streamlit, n8n, ElevenLabs. Languages: Python, Swift, TypeScript, JavaScript, Dart, Lua, C++, C, Objective-C, Bash. Mobile: iOS, Xcode, Flutter, Firebase, Realm, CocoaPods, fastlane. Backend: FastAPI, Node.js, Express, PostgreSQL, SQLite, MongoDB, MySQL, Supabase, pandas, Hive. Web: React, Angular, Vite, Tailwind CSS, HTML5, CSS, Sass, Netlify. Infra: Docker, GitHub Actions, Caddy, NGINX, Git, AWS, Azure, Linux, Homebrew. ML and QA: OpenCV, PyTorch, TensorFlow, pytest, Playwright, Selenium, Jasmine, Karma." src="assets/stack-dark.svg" width="100%">
-</picture>
-
-## ~/contributions
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/snake-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/snake-light.svg">
-  <img alt="A snake eating my contribution graph" src="assets/snake-dark.svg" width="100%">
 </picture>
