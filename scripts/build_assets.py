@@ -7,8 +7,8 @@ totals only: no private repository name ends up in an SVG or in assets/stats.jso
 the snapshot of those totals that the next run compares against.
 
     gh auth login                    # needs the `repo` and `read:org` scopes
-    python3 scripts/build_assets.py  # rewrites the cards, assets/tags/ and assets/stats.json, and
-                                     # tidies the snake that Platane/snk draws (see tidy_snake)
+    python3 scripts/build_assets.py  # rewrites the cards (snake included), assets/tags/
+                                     # and assets/stats.json
 
 .github/workflows/cards.yml runs it on the 1st of each month with the PROFILE_TOKEN secret
 as GH_TOKEN, and passes --message to get a commit message that names what changed.
@@ -22,6 +22,7 @@ import math
 import re
 import subprocess
 import urllib.request
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from itertools import count
@@ -30,7 +31,6 @@ from xml.sax.saxutils import escape
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 STATS = ASSETS / "stats.json"
-SNAKES = (ASSETS / "snake-light.svg", ASSETS / "snake-dark.svg")
 EXCLUDE = {"vision360deg/resume"}  # outdated and archived
 
 NAME = "Fred Pal"
@@ -196,6 +196,14 @@ query($login: String!, $from: DateTime!, $to: DateTime!) {
   }
 }"""
 
+CALENDAR_QUERY = """
+query($login: String!) {
+  user(login: $login) {
+    contributionsCollection { contributionCalendar { weeks { contributionDays { weekday contributionLevel } } } }
+  }
+}"""
+LEVELS = {"NONE": 0, "FIRST_QUARTILE": 1, "SECOND_QUARTILE": 2, "THIRD_QUARTILE": 3, "FOURTH_QUARTILE": 4}
+
 
 def gh(*args: str) -> str:
     return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
@@ -269,12 +277,21 @@ def collect() -> dict:
     weight_sum = sum(weights.values()) or 1.0
     languages = sorted(((lang, w / weight_sum, colors[lang]) for lang, w in weights.items()), key=lambda x: -x[1])
 
+    # Last year's contribution grid, one column per week. The first and last weeks are partial,
+    # so days outside the year stay at level 0 and the grid is always a full rectangle.
+    weeks = graphql(CALENDAR_QUERY, login=login)["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
+    calendar = [[0] * 7 for _ in weeks]
+    for column, week in zip(calendar, weeks):
+        for day in week["contributionDays"]:
+            column[day["weekday"]] = LEVELS[day["contributionLevel"]]
+
     return {
         "login": login,
         "location": user["location"] or "",
         "created": created,
         "uptime": uptime(created, now),
         "years": years,
+        "calendar": calendar,
         "repos": len(repos),
         "private": sum(r["isPrivate"] for r in repos),
         "orgs": len(orgs),
@@ -655,42 +672,94 @@ def tag_strip(t: dict, labels: list[str], icons: dict[str, tuple[str, str, str]]
     )
 
 
-def tidy_snake(svg: str) -> str:
-    """Keep Platane/snk's snake inside a complete contribution grid.
+SNAKE_SEGMENTS = (13, 11.5, 10, 8.5)  # square sizes, head first
+SNAKE_STEP_MS = 90  # time to cross one square
 
-    snk routes the snake through lanes above and below the grid, where it shows outside the
-    squares: clip it to the outer edges of the squares and trim the empty margins. The current
-    week is drawn only up to today, so fill the rest of its column with empty squares.
+
+def snake_route(calendar: list[list[int]]) -> list[tuple[int, int]]:
+    """Closed walk across the contribution grid that passes every square with contributions.
+
+    The snake never leaves the grid and never turns straight back onto itself. It heads for the
+    nearest uneaten square each time, then returns to the top-left corner so the loop is seamless.
     """
-    if 'clip-path="url(#grid)"' in svg:
-        return svg
-    rects = [dict(re.findall(r'([\w-]+)="([^"]*)"', tag)) for tag in re.findall(r"<rect\b[^>]*>", svg)]
-    size = float(re.search(r"\.c\{(?:[^}]*;)?width:([\d.]+)px", svg).group(1))  # cells are sized in CSS
-    cell_rects = [r for r in rects if r.get("class", "").split()[:1] == ["c"]]
-    cells = {(float(r["x"]), float(r["y"])) for r in cell_rects}
-    bar = [(float(r["x"]) + float(r["width"]), float(r["y"]) + float(r["height"]))
-           for r in rects if r.get("class", "").split()[:1] == ["u"]]
+    cols, rows, start = len(calendar), len(calendar[0]), (0, 0)
+    remaining = {(c, r) for c in range(cols) for r in range(rows) if calendar[c][r]} - {start} or {(1, 0)}
 
-    corner = f'rx="{cell_rects[0].get("rx", "2")}" ry="{cell_rects[0].get("ry", "2")}"'
-    columns, rows = sorted({x for x, _ in cells}), sorted({y for _, y in cells})
-    filler = "".join(f'<rect class="c" x="{num(x)}" y="{num(y)}" {corner}/>'
-                     for x in columns for y in rows if (x, y) not in cells)
-    last_cell = list(re.finditer(r'<rect class="c\b[^>]*>', svg))[-1].end()
-    svg = svg[:last_cell] + filler + svg[last_cell:]
+    def path(head, neck, goal, avoid_from=None):
+        """Shortest steps from head to a goal square, without reversing into neck or entering a goal from avoid_from."""
+        prev, queue = {head: None}, deque([head])
+        while queue:
+            cell = queue.popleft()
+            for dc, dr in ((0, 1), (1, 0), (0, -1), (-1, 0)):
+                nxt = (cell[0] + dc, cell[1] + dr)
+                if not (0 <= nxt[0] < cols and 0 <= nxt[1] < rows) or nxt in prev:
+                    continue
+                if (cell == head and nxt == neck) or (cell == avoid_from and goal(nxt)):
+                    continue
+                prev[nxt] = cell
+                if goal(nxt):
+                    steps = [nxt]
+                    while prev[steps[-1]] != head:
+                        steps.append(prev[steps[-1]])
+                    return steps[::-1]
+                queue.append(nxt)
+        raise ValueError("no route to the goal on this grid")
 
-    x0, y0 = min(x for x, _ in cells), min(y for _, y in cells)
-    x1, y1 = max(x for x, _ in cells) + size, max(y for _, y in cells) + size
-    left, top = x0 - 2, y0 - 2
-    width = max([x1 + 2, *(x for x, _ in bar)]) - left
-    height = max([y1 + 2, *(y + 2 for _, y in bar)]) - top
-    svg = re.sub(r"<svg\b[^>]*>", f'<svg viewBox="{num(left)} {num(top)} {num(width)} {num(height)}" width="{num(width)}" '
-                 f'height="{num(height)}" xmlns="http://www.w3.org/2000/svg">', svg, count=1)
-    snake = re.findall(r'<rect class="s\b[^>]*>', svg)
-    for tag in snake:
-        svg = svg.replace(tag, "", 1)
-    clip = (f'<clipPath id="grid"><rect x="{num(x0)}" y="{num(y0)}" width="{num(x1 - x0)}" height="{num(y1 - y0)}"/>'
-            f'</clipPath><g clip-path="url(#grid)">{"".join(snake)}</g>')
-    return svg.replace("</svg>", clip + "</svg>", 1)
+    walk, neck = [start], None
+    while remaining:
+        steps = path(walk[-1], neck, remaining.__contains__)
+        walk += steps
+        remaining -= set(steps)
+        neck = walk[-2]
+    # Close the loop, arriving at the start from a different square than the one the walk leaves by.
+    walk += path(walk[-1], walk[-2], lambda cell: cell == start, avoid_from=walk[1])
+    return walk
+
+
+def snake_card(t: dict, calendar: list[list[int]]) -> str:
+    """Last year's contribution grid with a snake that eats every square with contributions."""
+    walk = snake_route(calendar)
+    steps, pitch, size = len(walk) - 1, 16, 12
+    cycle = steps * SNAKE_STEP_MS
+    width, height = len(calendar) * pitch, len(calendar[0]) * pitch
+
+    def pct(k: float) -> str:
+        return f"{min(k / steps * 100, 100):.3f}".rstrip("0").rstrip(".") + "%"
+
+    eaten: dict[tuple[int, int], int] = {}
+    for k, cell in enumerate(walk[1:], 1):
+        eaten.setdefault(cell, k)
+
+    css = [f".s{{fill:{t['accent']};animation:snake {cycle}ms linear infinite}}",
+           f".e{{animation:{cycle}ms linear infinite}}",
+           *(f".l{level}{{fill:{color}}}" for level, color in enumerate(t["cells"]))]
+    cells = []
+    for c, column in enumerate(calendar):
+        for r, level in enumerate(column):
+            classes, k = f"l{level}", eaten.get((c, r), steps)
+            if level and k < steps:  # the start square is only reached again as the loop restarts
+                classes += f" e e{k}"
+                css.append(f".e{k}{{animation-name:e{k}}}@keyframes e{k}{{0%,{pct(k)}{{fill:{t['cells'][level]}}}"
+                           f"{pct(k + .01)},100%{{fill:{t['cells'][0]}}}}}")
+            cells.append(f'<rect class="{classes}" x="{2 + c * pitch}" y="{2 + r * pitch}" '
+                         f'width="{size}" height="{size}" rx="2"/>')
+
+    turns = [0, *(k for k in range(1, steps)
+                  if (walk[k][0] - walk[k - 1][0], walk[k][1] - walk[k - 1][1])
+                  != (walk[k + 1][0] - walk[k][0], walk[k + 1][1] - walk[k][1])), steps]
+    css.append("@keyframes snake{" + "".join(
+        f"{pct(k)}{{transform:translate({walk[k][0] * pitch}px,{walk[k][1] * pitch}px)}}" for k in turns) + "}")
+    segments = []
+    for i, side in reversed(list(enumerate(SNAKE_SEGMENTS))):  # head drawn last, on top
+        offset = 2 + (size - side) / 2
+        css.append(f".s{i}{{animation-delay:-{(steps - i) * SNAKE_STEP_MS}ms}}")
+        segments.append(f'<rect class="s s{i}" x="{num(offset)}" y="{num(offset)}" width="{num(side)}" '
+                        f'height="{num(side)}" rx="{num(side * .3)}"/>')
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
+        f'role="img"><title>A snake eating my contributions of the last year</title>'
+        f'<style>{"".join(css)}</style>{"".join(cells)}{"".join(segments)}</svg>\n'
+    )
 
 
 def stats_of(d: dict) -> dict:
@@ -753,21 +822,19 @@ def main() -> None:
         icons = dict(zip(urls, pool.map(lambda u: glyph(fetch(u)), urls)))
     (ASSETS / "tags").mkdir(parents=True, exist_ok=True)
     for theme, t in THEMES.items():
-        cards = {"hero": hero(t), "neofetch": neofetch(t, data), "journey": journey(t, data), "stack": stack(t, icons)}
+        cards = {"hero": hero(t), "neofetch": neofetch(t, data), "journey": journey(t, data), "stack": stack(t, icons),
+                 "snake": snake_card(t, data["calendar"])}
         for name, svg in cards.items():
             (ASSETS / f"{name}-{theme}.svg").write_text(svg, encoding="utf-8")
         for project, labels in PROJECT_TAGS.items():
             (ASSETS / "tags" / f"{project}-{theme}.svg").write_text(tag_strip(t, labels, icons), encoding="utf-8")
-    for snake in SNAKES:
-        if snake.exists():
-            snake.write_text(tidy_snake(snake.read_text(encoding="utf-8")), encoding="utf-8")
 
     stats = stats_of(data)
     previous = json.loads(STATS.read_text(encoding="utf-8")) if STATS.exists() else None
     STATS.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
     if args.message:
         args.message.write_text(change_message(previous, stats), encoding="utf-8")
-    print(f"wrote {len(THEMES) * 4} cards, {len(THEMES) * len(PROJECT_TAGS)} tag strips and {STATS.name} to {ASSETS}")
+    print(f"wrote {len(THEMES) * 5} cards, {len(THEMES) * len(PROJECT_TAGS)} tag strips and {STATS.name} to {ASSETS}")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-<!-- The cards in assets/ are drawn by scripts/build_assets.py and the snake by Platane/snk; .github/workflows/cards.yml redraws them monthly. -->
+<!-- The cards in assets/, snake included, are drawn by scripts/build_assets.py; .github/workflows/cards.yml redraws them monthly. -->
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg">
